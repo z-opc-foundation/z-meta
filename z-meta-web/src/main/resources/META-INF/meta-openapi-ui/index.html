@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>API 文档</title>
+  <link rel="stylesheet" href="app.css"/>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark">API</span>
+      <div class="brand-text">
+        <div id="doc-title" class="doc-title">API 文档</div>
+        <div id="doc-version" class="doc-version"></div>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <input id="spec-url" class="spec-url" type="text" placeholder="OpenAPI spec URL" spellcheck="false"/>
+      <button id="load-spec" class="btn btn-primary">加载</button>
+      <button id="auth-btn" class="btn">Authorize</button>
+      <button id="models-btn" class="btn">Models</button>
+      <button id="theme-btn" class="btn btn-ghost" title="切换深浅色">◐</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="sidebar">
+      <input id="filter" class="filter" type="text" placeholder="搜索接口 / Tag / 路径"/>
+      <div class="method-filter" id="method-filter">
+        <button data-method="GET" class="mf mf-get">GET</button>
+        <button data-method="POST" class="mf mf-post">POST</button>
+        <button data-method="PUT" class="mf mf-put">PUT</button>
+        <button data-method="DELETE" class="mf mf-delete">DELETE</button>
+        <button data-method="PATCH" class="mf mf-patch">PATCH</button>
+      </div>
+      <nav id="nav" class="nav"></nav>
+    </aside>
+
+    <section class="content">
+      <div id="models-panel" class="panel hidden"></div>
+      <div id="detail" class="detail">
+        <div class="empty">从左侧选择一个接口查看详情，或点击「Try it out」在线调试。</div>
+      </div>
+    </section>
+  </main>
+
+  <div id="auth-modal" class="modal hidden">
+    <div class="modal-box">
+      <div class="modal-head">
+        <b>Authorize</b>
+        <button id="auth-close" class="btn btn-ghost">✕</button>
+      </div>
+      <div id="auth-body" class="modal-body"></div>
+      <div class="modal-foot">
+        <button id="auth-clear" class="btn">Clear</button>
+        <button id="auth-save" class="btn btn-primary">Apply</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

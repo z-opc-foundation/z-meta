@@ -40,6 +40,7 @@
 | 注解体系扩展 | `z-meta-api` 的 `@BizMethod` / `@BizParam` / `@BizApi` / `@BizCause` | 方法（业务名/操作类型/幂等）、参数（必填/位置/引用模型/字典）、端点（摘要/标签/废弃）、因果链（因为/条件/导致/权重）—— 零依赖，宿主只引 `z-meta-api` 即可标注 |
 | 接口契约采集 | `ApiContractCollector`（扫 `@RestController`） | 路径与 HTTP 方法一律取自 Spring 映射注解，`@Biz*` 只补业务语义；产出 `BizApiDTO` 端点契约 |
 | 自研 OpenAPI 文档 | `MetaDocumentController` + `OpenApiDocumentGenerator` | `GET /api/meta/openapi.json`：OpenAPI 3.1 文档 + `components.schemas` 业务模型 + 参数 `x-refModel`/`x-dictCode` + 端点 `x-operation` + 顶层 `x-causes` |
+| 自研 OpenAPI 文档 UI | `MetaOpenApiUiController` + `META-INF/meta-openapi-ui/` 静态资源 | `GET /api/meta/openapi-ui/`：零第三方依赖的 Swagger UI 等价页面——按 Tag 分组/搜索/方法过滤、参数与请求体表单、Try it out 真实发包、cURL 生成、鉴权（Bearer/Basic/API Key）、Schema 模型展开、外部 spec URL 加载、深链、深浅色；`GET /config` 返回默认 spec 地址 |
 | 因果链导出 | `MetaDocumentController` | `GET /api/meta/causes`（因果边）、`GET /api/meta/methods`（方法元数据）—— 供认知板块摄取 |
 | 技术资源台账 | `ResourceController` + `ResourceCollector` + `ResourceProviderRegistry` | 各模块实现 `ResourceProvider`（在 `z-meta-api`）主动上报数据库/缓存/队列/模型服务/存储桶，z-meta 自动登记并落库 `z_resource`；`POST /api/meta/resource/collect` 触发采集，`GET /list` 查台账，`GET /providers` 查上报方花名册 |
 | 健康检查 | `HealthController`（bean 名 `metaHealthController`） | 固定返回 `z-meta is running` |
@@ -60,14 +61,15 @@ z-meta/
 ├── README.md              # 本文档
 ├── z-meta-api/            # 注解 API：@BizModel / @BizField / @BizMethod / @BizParam / @BizApi / @BizCause + ResourceProvider SPI，零实现零依赖（进 Central）
 ├── z-meta-core/           # 实体 + MyBatis Mapper + Service + BizModelCollector + ApiContractCollector + OpenApiDocumentGenerator + 资源采集（进 Central）
-├── z-meta-web/            # HTTP 层：8 个 Controller + 自动装配 + 模块数据源（进 Central）
+├── z-meta-web/            # HTTP 层：9 个 Controller + 自动装配 + 模块数据源（进 Central）
+├── z-meta-starter/        # Spring Boot Starter 封装：自动装配 + 仓库信息端点（进 Central）
 ├── z-meta-admin/          # 独立启动壳：不在 <modules>，不参与 reactor、不上 Central
 │   └── src/main/resources/static/   # 前端产物快照（git 实测 10 个文件）
 ├── _frontend/             # Vite + React 19 + antd 6 独立 npm 工程（同样不在 <modules>）
 └── _doc/                  # 文档，见文末「文档目录」
 ```
 
-根 POM `<modules>` 实测只有三条：`z-meta-api`、`z-meta-core`、`z-meta-web`。
+根 POM `<modules>` 实测只有四条：`z-meta-api`、`z-meta-core`、`z-meta-web`、`z-meta-starter`。
 `z-meta-admin` 与 `_frontend` 都被注释掉留在仓里：admin 的 controllers + AutoConfiguration 已整体搬到
 `z-meta-web`，留源码目录仅作 standalone 参考，免得它的 `application.yml` 污染宿主；`_frontend` 不参与
 Maven 发布，否则构建会去 nodejs.org 下 node（它的 dist 由 `_frontend/pom.xml` 的 resources-plugin
@@ -164,6 +166,7 @@ exec 形式 ENTRYPOINT，不经过 shell，所以 `JAVA_OPTS`、`SPRING_PROFILES
 | `/api/private-config` | `PrivateConfigController` | `GET /list`、`GET /get`、`GET /get-by-key`、`POST`、`PUT`、`DELETE` |
 | `/api/meta` | `BizModelController` | `GET /models`、`GET /models/{code}`、`GET /models/module/{module}` |
 | `/api/meta` | `MetaDocumentController` | `GET /openapi.json`、`GET /causes`、`GET /methods` |
+| `/api/meta/openapi-ui` | `MetaOpenApiUiController` | `GET`、`GET /app.js`、`GET /app.css`、`GET /config` |
 | `/api/meta/resource` | `ResourceController` | `POST /collect`、`GET /list`、`GET /providers` |
 | `/api/health` | `HealthController` | `GET` → `z-meta is running` |
 
@@ -175,6 +178,10 @@ exec 形式 ENTRYPOINT，不经过 shell，所以 `JAVA_OPTS`、`SPRING_PROFILES
 - **自研 OpenAPI**（`GET /api/meta/openapi.json`）：路径与 HTTP 方法取自 Spring 映射注解，
   业务语义取自 `@Biz*` 注解——比 Swagger 多出 `components.schemas`（业务模型）、
   参数的 `x-refModel` / `x-dictCode`、端点的 `x-operation`、以及 Swagger 没有的顶层 `x-causes`（因果链）。
+- **自研 OpenAPI 文档 UI**（`GET /api/meta/openapi-ui/`）：页面/样式/脚本全部落在本仓
+  `META-INF/meta-openapi-ui/`，不引 swagger-ui、不引 CDN；能力对齐 Swagger UI（分组浏览、
+  搜索、方法过滤、Try it out、cURL、Authorize、Models、深链、深色模式），直接消费上面的
+  `/api/meta/openapi.json`，也支持用 `?url=` 或顶栏输入框加载任意 OpenAPI 3.x / Swagger 2.0 描述。
 
 ---
 
