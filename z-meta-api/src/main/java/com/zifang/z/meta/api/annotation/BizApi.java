@@ -8,6 +8,8 @@ import java.lang.annotation.Target;
 /**
  * 业务接口注解：给一个对外端点标上业务契约。
  *
+ * <p>标在类上时提供该资源下所有端点的默认业务标签。</p>
+ *
  * <p>HTTP 方法与路径默认从 Spring 的映射注解读取；本注解负责补业务侧读不懂的那部分：
  * 这个端点属于哪个业务、给谁用、返回什么语义、是否废弃。</p>
  *
@@ -16,7 +18,7 @@ import java.lang.annotation.Target;
  * @author zifang
  * @since 1.1.0
  */
-@Target(ElementType.METHOD)
+@Target({ElementType.TYPE, ElementType.METHOD})
 @Retention(RetentionPolicy.RUNTIME)
 public @interface BizApi {
 

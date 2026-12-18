@@ -13,7 +13,11 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import jakarta.annotation.PostConstruct;
@@ -66,6 +70,7 @@ public class ApiContractCollector {
         if (classMapping != null && classMapping.value().length > 0) {
             basePath = classMapping.value()[0];
         }
+        BizApi classApiAnn = clazz.getAnnotation(BizApi.class);
 
         for (Method method : clazz.getDeclaredMethods()) {
             String[] paths = null;
@@ -118,8 +123,13 @@ public class ApiContractCollector {
                         : (methodAnn != null ? methodAnn.name() : method.getName()));
                 dto.setDescription(apiAnn != null ? apiAnn.description()
                         : (methodAnn != null ? methodAnn.description() : ""));
-                dto.setTags(apiAnn != null ? new ArrayList<>(Arrays.asList(apiAnn.tags()))
-                        : new ArrayList<>());
+                if (apiAnn != null && apiAnn.tags().length > 0) {
+                    dto.setTags(new ArrayList<>(Arrays.asList(apiAnn.tags())));
+                } else if (classApiAnn != null && classApiAnn.tags().length > 0) {
+                    dto.setTags(new ArrayList<>(Arrays.asList(classApiAnn.tags())));
+                } else {
+                    dto.setTags(new ArrayList<>());
+                }
 
                 List<BizParamDTO> params = collectParams(method, fullPath);
                 dto.setParams(params);
@@ -140,25 +150,97 @@ public class ApiContractCollector {
         }
     }
 
-    /** 采集方法入参的业务语义。 */
+    /** 采集方法入参的业务语义；业务注解优先，其次从 Spring 映射注解补全调用契约。 */
     private List<BizParamDTO> collectParams(Method method, String fullPath) {
         List<BizParamDTO> params = new ArrayList<>();
         for (Parameter parameter : method.getParameters()) {
             BizParam paramAnn = parameter.getAnnotation(BizParam.class);
-            if (paramAnn == null) continue;
+            RequestParam requestParam = parameter.getAnnotation(RequestParam.class);
+            PathVariable pathVariable = parameter.getAnnotation(PathVariable.class);
+            RequestHeader requestHeader = parameter.getAnnotation(RequestHeader.class);
+            RequestBody requestBody = parameter.getAnnotation(RequestBody.class);
+            if (paramAnn == null && requestParam == null && pathVariable == null
+                    && requestHeader == null && requestBody == null) {
+                continue;
+            }
             BizParamDTO pd = new BizParamDTO();
-            pd.setName(paramAnn.name());
             pd.setFieldName(parameter.getName());
-            pd.setType(paramAnn.type().name());
-            pd.setRequired(paramAnn.required());
-            pd.setDescription(paramAnn.description());
-            pd.setRefModel(paramAnn.refModel());
-            pd.setRefModule(paramAnn.refModule());
-            pd.setDictCode(paramAnn.dictCode());
-            pd.setPosition(inferPosition(paramAnn, parameter, fullPath));
+            if (paramAnn != null) {
+                pd.setName(paramAnn.name());
+                pd.setType(paramAnn.type().name());
+                pd.setRequired(paramAnn.required());
+                pd.setDescription(paramAnn.description());
+                pd.setRefModel(paramAnn.refModel());
+                pd.setRefModule(paramAnn.refModule());
+                pd.setDictCode(paramAnn.dictCode());
+                pd.setPosition(inferPosition(paramAnn, parameter, fullPath));
+            } else {
+                pd.setName(springParamName(parameter, requestParam, pathVariable, requestHeader));
+                pd.setType(inferFieldType(parameter.getType()));
+                pd.setRequired(springRequired(requestParam, pathVariable, requestHeader, requestBody));
+                pd.setDescription("");
+                pd.setRefModel("");
+                pd.setRefModule("");
+                pd.setDictCode("");
+                pd.setPosition(springPosition(parameter, requestParam, pathVariable, requestHeader,
+                        requestBody, fullPath));
+            }
             params.add(pd);
         }
         return params;
+    }
+
+    private String springParamName(Parameter parameter, RequestParam requestParam,
+                                   PathVariable pathVariable, RequestHeader requestHeader) {
+        if (requestParam != null) {
+            if (!requestParam.name().isEmpty()) return requestParam.name();
+            if (!requestParam.value().isEmpty()) return requestParam.value();
+        }
+        if (pathVariable != null) {
+            if (!pathVariable.name().isEmpty()) return pathVariable.name();
+            if (!pathVariable.value().isEmpty()) return pathVariable.value();
+        }
+        if (requestHeader != null) {
+            if (!requestHeader.name().isEmpty()) return requestHeader.name();
+            if (!requestHeader.value().isEmpty()) return requestHeader.value();
+        }
+        return parameter.getName();
+    }
+
+    private boolean springRequired(RequestParam requestParam, PathVariable pathVariable,
+                                   RequestHeader requestHeader, RequestBody requestBody) {
+        if (requestParam != null) return requestParam.required();
+        if (pathVariable != null) return pathVariable.required();
+        if (requestHeader != null) return requestHeader.required();
+        return requestBody == null || requestBody.required();
+    }
+
+    private String springPosition(Parameter parameter, RequestParam requestParam,
+                                  PathVariable pathVariable, RequestHeader requestHeader,
+                                  RequestBody requestBody, String fullPath) {
+        if (requestBody != null) return BizParam.Position.BODY.name();
+        if (pathVariable != null) return BizParam.Position.PATH.name();
+        if (requestHeader != null) return BizParam.Position.HEADER.name();
+        if (requestParam != null) return BizParam.Position.QUERY.name();
+        String name = parameter.getName();
+        if (name != null && fullPath.contains("{" + name + "}")) {
+            return BizParam.Position.PATH.name();
+        }
+        return BizParam.Position.QUERY.name();
+    }
+
+    private String inferFieldType(Class<?> javaType) {
+        if (javaType == boolean.class || javaType == Boolean.class) return "BOOLEAN";
+        if (javaType == int.class || javaType == Integer.class || javaType == long.class
+                || javaType == Long.class || javaType == short.class || javaType == Short.class
+                || javaType == byte.class || javaType == Byte.class) return "INTEGER";
+        if (javaType == double.class || javaType == Double.class || javaType == float.class
+                || javaType == Float.class || javaType == java.math.BigDecimal.class) return "DECIMAL";
+        if (java.time.temporal.Temporal.class.isAssignableFrom(javaType)
+                || java.util.Date.class.isAssignableFrom(javaType)) return "DATETIME";
+        if (java.util.Collection.class.isAssignableFrom(javaType)
+                || java.util.Map.class.isAssignableFrom(javaType) || javaType.isArray()) return "JSON";
+        return "STRING";
     }
 
     /** 注解没写位置时，按路径模板与参数名推断。 */
