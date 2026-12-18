@@ -27,7 +27,9 @@
     assetHistory: null,
     assetHistoryError: '',
     assetDiff: null,
-    assetsEnabled: true
+    assetsEnabled: true,
+    globalParams: loadGlobalParams(),
+    lang: (function () { try { return localStorage.getItem('zmeta_openapi_lang') || 'zh'; } catch (e) { return 'zh'; } })()
   };
 
   function $(id) { return document.getElementById(id); }
@@ -36,6 +38,7 @@
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
+  function L(zh, en) { return state.lang === 'en' ? en : zh; }
   function safeJson(obj) {
     try { return JSON.stringify(obj, null, 2); } catch (e) { return String(obj); }
   }
@@ -45,6 +48,33 @@
   }
   function saveAuth() {
     try { localStorage.setItem('zmeta_openapi_auth', JSON.stringify(state.auth)); } catch (e) { /* ignore */ }
+  }
+  function loadGlobalParams() {
+    try { return localStorage.getItem('zmeta_openapi_global_params') || ''; } catch (e) { return ''; }
+  }
+  function parseGlobalParams() {
+    var out = [];
+    String(state.globalParams || '').split(/\r?\n/).forEach(function (line) {
+      var s = line.trim();
+      if (!s || s.charAt(0) === '#') { return; }
+      var loc = 'header', rest = s;
+      var m = s.match(/^(header|query|cookie)\s*:\s*(.*)$/i);
+      if (m) { loc = m[1].toLowerCase(); rest = m[2]; }
+      var i = rest.indexOf(':');
+      if (i <= 0) { return; }
+      out.push({ location: loc, name: rest.slice(0, i).trim(), value: rest.slice(i + 1).trim() });
+    });
+    return out;
+  }
+  function loadDebugHistory() {
+    try { var arr = JSON.parse(localStorage.getItem('zmeta_openapi_debug_history') || '[]'); return Array.isArray(arr) ? arr : []; }
+    catch (e) { return []; }
+  }
+  function pushDebugHistory(entry) {
+    var arr = loadDebugHistory();
+    arr.unshift(entry);
+    if (arr.length > 30) { arr = arr.slice(0, 30); }
+    try { localStorage.setItem('zmeta_openapi_debug_history', JSON.stringify(arr)); } catch (e) { /* ignore */ }
   }
   var toastTimer = null;
   function showToast(msg) {
@@ -86,14 +116,150 @@
     return new URL('../openapi.json', location.href).toString();
   }
 
+  function parseYaml(text) {
+    var rawLines = String(text || '').replace(/\r/g, '').split('\n');
+    var lines = [];
+    rawLines.forEach(function (line, idx) {
+      if (!line.trim() || /^\s*#/.test(line) || /^\s*---\s*$/.test(line) || /^\.\.\.\s*$/.test(line)) { return; }
+      lines.push({ indent: line.match(/^ */)[0].length, text: line.trim(), no: idx + 1 });
+    });
+    var pos = 0;
+    function stripComment(s) {
+      var inS = false, inD = false;
+      for (var i = 0; i < s.length; i++) {
+        var c = s.charAt(i);
+        if (c === "'" && !inD) { inS = !inS; }
+        else if (c === '"' && !inS && s.charAt(i - 1) !== '\\') { inD = !inD; }
+        else if (c === '#' && !inS && !inD && (i === 0 || /\s/.test(s.charAt(i - 1)))) { return s.slice(0, i).trim(); }
+      }
+      return s.trim();
+    }
+    function parseScalar(v) {
+      v = v.trim();
+      if (v === '' || v === '~' || v === 'null' || v === 'Null') { return null; }
+      if (v === 'true' || v === 'True') { return true; }
+      if (v === 'false' || v === 'False') { return false; }
+      if ((v.charAt(0) === '"' && v.charAt(v.length - 1) === '"') || (v.charAt(0) === "'" && v.charAt(v.length - 1) === "'")) {
+        if (v.charAt(0) === '"') { try { return JSON.parse(v); } catch (e) { return v.slice(1, -1); } }
+        return v.slice(1, -1).replace(/''/g, "'");
+      }
+      if (/^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(v)) { return Number(v); }
+      if ((v.charAt(0) === '[' && v.charAt(v.length - 1) === ']') || (v.charAt(0) === '{' && v.charAt(v.length - 1) === '}')) {
+        try { return JSON.parse(v); } catch (e) { /* yaml flow fallback below */ }
+      }
+      return v;
+    }
+    function parseFlowScalar(v) {
+      var parts = [], cur = '', quote = '';
+      for (var i = 0; i < v.length; i++) {
+        var c = v.charAt(i);
+        if (quote) { cur += c; if (c === quote && v.charAt(i - 1) !== '\\') { quote = ''; } }
+        else if (c === '"' || c === "'") { quote = c; cur += c; }
+        else if (c === ',') { parts.push(cur); cur = ''; }
+        else { cur += c; }
+      }
+      if (cur.trim() !== '') { parts.push(cur); }
+      return parts.map(function (p) { return parseScalar(stripComment(p)); });
+    }
+    function parseValue(v) {
+      v = stripComment(v);
+      if ((v.charAt(0) === '[' && v.charAt(v.length - 1) === ']') || (v.charAt(0) === '{' && v.charAt(v.length - 1) === '}')) {
+        try { return JSON.parse(v); } catch (e) {
+          if (v.charAt(0) === '[') { return parseFlowScalar(v.slice(1, -1)); }
+          var o = {};
+          parseFlowScalar(v.slice(1, -1)).forEach(function (item) { if (item && typeof item === 'object') { Object.keys(item).forEach(function (k) { o[k] = item[k]; }); } });
+          if (Object.keys(o).length) { return o; }
+          var o2 = {};
+          v.slice(1, -1).split(',').forEach(function (pair) {
+            var idx = pair.indexOf(':');
+            if (idx > 0) { o2[parseScalar(pair.slice(0, idx))] = parseScalar(pair.slice(idx + 1)); }
+          });
+          return o2;
+        }
+      }
+      if (v === '|' || v === '>' || v === '|-' || v === '>-' || v === '|+' || v === '>+') {
+        return v; // block scalar marker handled by caller through join fallback
+      }
+      return parseScalar(v);
+    }
+    function nextIndent() { return pos < lines.length ? lines[pos].indent : -1; }
+    function parseBlock(minIndent) {
+      if (pos >= lines.length || lines[pos].indent < minIndent) { return null; }
+      var first = lines[pos];
+      if (first.text.charAt(0) === '-' && (first.text === '-' || first.text.charAt(1) === ' ')) { return parseSeq(first.indent); }
+      return parseMap(first.indent);
+    }
+    function parseMap(indent) {
+      var obj = {};
+      while (pos < lines.length && lines[pos].indent === indent) {
+        var line = lines[pos];
+        if (line.text.charAt(0) === '-' && (line.text === '-' || line.text.charAt(1) === ' ')) { break; }
+        var t = line.text, ci = -1, q = '';
+        for (var i = 0; i < t.length; i++) {
+          var c = t.charAt(i);
+          if (q) { if (c === q && t.charAt(i - 1) !== '\\') { q = ''; } continue; }
+          if (c === '"' || c === "'") { q = c; continue; }
+          if (c === ':' && (i === t.length - 1 || /\s/.test(t.charAt(i + 1)))) { ci = i; break; }
+        }
+        if (ci < 0) { throw new Error('YAML 解析失败（行 ' + line.no + '）：' + t); }
+        var key = String(parseScalar(t.slice(0, ci)));
+        var rest = t.slice(ci + 1).trim();
+        pos++;
+        if (rest === '|' || rest === '>' || rest === '|-' || rest === '>-' || rest === '|+' || rest === '>+') {
+          var buf = [], base = null;
+          while (pos < lines.length && lines[pos].indent > indent) {
+            if (base == null) { base = lines[pos].indent; }
+            buf.push(new Array(Math.max(0, lines[pos].indent - base) + 1).join(' ') + lines[pos].text);
+            pos++;
+          }
+          obj[key] = rest.charAt(0) === '>' ? buf.join(' ') : buf.join('\n');
+        } else if (rest === '') {
+          if (pos < lines.length && (lines[pos].indent > indent || (lines[pos].indent === indent && (lines[pos].text === '-' || lines[pos].text.indexOf('- ') === 0)))) {
+            obj[key] = parseBlock(Math.max(indent + 1, lines[pos].indent === indent ? indent : lines[pos].indent));
+          } else { obj[key] = null; }
+        } else {
+          obj[key] = parseValue(rest);
+        }
+      }
+      return obj;
+    }
+    function parseSeq(indent) {
+      var arr = [];
+      while (pos < lines.length && lines[pos].indent === indent && (lines[pos].text === '-' || lines[pos].text.indexOf('- ') === 0)) {
+        var line = lines[pos];
+        var rest = line.text === '-' ? '' : line.text.slice(2).trim();
+        pos++;
+        if (rest === '') {
+          arr.push(pos < lines.length && lines[pos].indent > indent ? parseBlock(lines[pos].indent) : null);
+        } else if (rest.indexOf(':') > 0 && !/^["'{[]/.test(rest) && /:\s|:$/.test(rest + ' ')) {
+          var obj = {};
+          var fakeIndent = indent + 2;
+          var tmpLine = { indent: fakeIndent, text: rest, no: line.no };
+          lines.splice(pos, 0, tmpLine);
+          var mapObj = parseMap(fakeIndent);
+          arr.push(mapObj);
+        } else {
+          arr.push(parseValue(rest));
+        }
+      }
+      return arr;
+    }
+    var result = parseBlock(0);
+    return result == null ? {} : result;
+  }
+
   async function fetchSpec(url) {
     var res = await fetch(url, { headers: { 'Accept': 'application/json, application/yaml, text/yaml, */*' } });
     if (!res.ok) { throw new Error('加载失败 HTTP ' + res.status); }
     var text = await res.text();
+    var trimmed = text.trim();
+    if (trimmed.charAt(0) === '{' || trimmed.charAt(0) === '[') {
+      try { return JSON.parse(text); } catch (e) { /* fall through to YAML */ }
+    }
     try {
-      return JSON.parse(text);
+      return parseYaml(text);
     } catch (e) {
-      throw new Error('文档不是合法 JSON（当前自研 UI 支持 JSON 格式的 OpenAPI/Swagger 描述）');
+      throw new Error('文档不是合法 JSON/YAML：' + (e.message || String(e)));
     }
   }
 
@@ -515,8 +681,30 @@
     if (docKv) {
       html += '<div class="overview-section"><div class="section-title">文档信息</div><div class="kv-list">' + docKv + '</div></div>';
     }
-    html += '</div>';
+    html += '<div class="overview-section"><div class="section-title">离线文档导出</div>' +
+      '<div class="try-bar"><button class="btn btn-sm" data-doc-export="html" type="button">离线 HTML</button>' +
+      '<button class="btn btn-sm" data-doc-export="md" type="button">Markdown</button>' +
+      '<button class="btn btn-sm" data-doc-export="doc" type="button">Word (.doc)</button></div></div>';
+    var hist = loadDebugHistory();
+    html += '<div class="overview-section"><div class="section-title">调试历史</div>';
+    if (!hist.length) { html += '<div class="muted small">暂无调试记录</div>'; }
+    else {
+      html += '<div class="try-bar" style="margin-bottom:8px"><button class="btn btn-sm" id="clear-debug-history" type="button">清空历史</button></div>';
+      html += '<div class="kv-list">';
+      hist.slice(0, 20).forEach(function (h) {
+        var cls = h.status >= 200 && h.status < 400 ? 'post' : 'delete';
+        html += '<div class="kv-key"><span class="badge ' + cls + '">' + esc(h.status || 'ERR') + '</span> ' + esc(h.method) + '</div>' +
+          '<div><span class="url-text">' + esc(h.url) + '</span> <span class="muted small">' + esc(h.ms) + ' ms · ' + esc(h.at) + '</span></div>';
+      });
+      html += '</div>';
+    }
+    html += '</div></div>';
     $('detail').innerHTML = html;
+    $('detail').querySelectorAll('[data-doc-export]').forEach(function (btn) {
+      btn.addEventListener('click', function () { exportOfflineDoc(btn.getAttribute('data-doc-export')); });
+    });
+    var clearHist = $('clear-debug-history');
+    if (clearHist) { clearHist.addEventListener('click', function () { try { localStorage.removeItem('zmeta_openapi_debug_history'); } catch (e) { /* ignore */ } renderOverview(); }); }
     $('detail').querySelectorAll('.tag-card').forEach(function (el) {
       el.addEventListener('click', function () {
         var tag = el.getAttribute('data-tag');
@@ -527,6 +715,75 @@
         if (first) { selectOperation(first.key, true); }
       });
     });
+  }
+
+  function exportOfflineDoc(format) {
+    if (!state.spec) { return; }
+    var info = state.spec.info || {};
+    var lines = [];
+    function mdEscape(v) { return String(v == null ? '' : v).replace(/\|/g, '\\|').replace(/\n/g, ' '); }
+    state.operations.forEach(function (op) {
+      lines.push('### ' + op.method + ' ' + op.path);
+      if (op.summary) { lines.push('**' + mdEscape(op.summary) + '**'); }
+      if (op.description) { lines.push(mdEscape(op.description)); }
+      lines.push('');
+      var params = (op.op.parameters || []);
+      if (params.length) {
+        lines.push('| 参数 | 位置 | 类型 | 必填 | 说明 |', '|---|---|---|---|---|');
+        params.forEach(function (p) {
+          var sc = p.schema || {};
+          lines.push('| ' + mdEscape(p.name) + ' | ' + mdEscape(p['in']) + ' | ' + mdEscape(sc.type || '') + ' | ' + (p.required ? '是' : '否') + ' | ' + mdEscape(p.description || '') + ' |');
+        });
+        lines.push('');
+      }
+      if (op.op.requestBody) { lines.push('请求体：`' + Object.keys((op.op.requestBody.content || {})).join(', ') + '`'); lines.push(''); }
+      lines.push('响应：' + Object.keys((op.op.responses || {})).join(', '));
+      lines.push('');
+    });
+    var md = '# ' + (info.title || 'API 文档') + '\n\n' + (info.version ? '版本：' + info.version + '\n\n' : '') + (info.description || '') + '\n\n' + lines.join('\n');
+    var ext = format === 'md' ? '.md' : (format === 'doc' ? '.doc' : '.html');
+    var mime = format === 'md' ? 'text/markdown' : (format === 'doc' ? 'application/msword' : 'text/html');
+    var content = md;
+    if (format !== 'md') {
+      var rows = state.operations.map(function (op) {
+        var ps = (op.op.parameters || []).map(function (p) {
+          return '<tr><td>' + esc(p.name) + '</td><td>' + esc(p['in']) + '</td><td>' + esc((p.schema || {}).type || '') + '</td><td>' + (p.required ? '是' : '否') + '</td><td>' + esc(p.description || '') + '</td></tr>';
+        }).join('');
+        return '<h3>' + esc(op.method + ' ' + op.path) + '</h3><p>' + esc(op.summary || '') + '</p><p>' + esc(op.description || '') + '</p>' +
+          (ps ? '<table border="1" cellspacing="0" cellpadding="4"><tr><th>参数</th><th>位置</th><th>类型</th><th>必填</th><th>说明</th></tr>' + ps + '</table>' : '') +
+          '<p>响应：' + esc(Object.keys(op.op.responses || {}).join(', ')) + '</p>';
+      }).join('');
+      content = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>' + esc(info.title || 'API 文档') + '</title>' +
+        '<style>body{font-family:-apple-system,Segoe UI,Arial,sans-serif;max-width:1000px;margin:24px auto;padding:0 16px;line-height:1.55}code{background:#f3f4f6;padding:1px 4px}table{border-collapse:collapse;margin:8px 0}th,td{padding:4px 8px;text-align:left}</style>' +
+        '</head><body><h1>' + esc(info.title || 'API 文档') + '</h1><p>版本：' + esc(info.version || '') + ' · ' + esc(state.spec.openapi || '') + '</p><p>' + esc(info.description || '') + '</p>' + rows + '</body></html>';
+    }
+    var blob = new Blob([content], { type: mime + ';charset=utf-8' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = (info.title || 'openapi').replace(/[^\w\u4e00-\u9fa5.-]+/g, '_') + ext;
+    document.body.appendChild(a); a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+    showToast('已导出离线文档');
+  }
+
+  function applyLang() {
+    var en = state.lang === 'en';
+    document.documentElement.lang = en ? 'en' : 'zh-CN';
+    var map = {
+      'load-spec': en ? 'Load' : '加载',
+      'global-btn': en ? 'Global Params' : '全局参数',
+      'auth-btn': en ? 'Authorize' : 'Authorize',
+      'models-btn': en ? 'Models' : 'Models',
+      'lang-btn': en ? '中文' : 'EN',
+      'assets-btn': en ? 'Assets' : '资产归纳',
+      'toggle-all': en ? 'Collapse all' : '全部收起'
+    };
+    Object.keys(map).forEach(function (id) { var el = $(id); if (el) { el.textContent = map[id]; } });
+    var filter = $('filter');
+    if (filter) { filter.placeholder = en ? 'Search path / tag / summary ( / )' : '搜索接口 / Tag / 路径 ( / )'; }
+    var homeSpan = document.querySelector('#home-btn span:nth-of-type(2)');
+    if (homeSpan) { homeSpan.textContent = en ? 'Overview' : '文档说明'; }
+    document.title = ((state.spec && state.spec.info.title) || 'API Docs') + (en ? ' - API Docs' : ' - API 文档');
   }
 
   function statCard(value, label) {
@@ -562,6 +819,10 @@
       } else if (type === 'oauth2' || type === 'openIdConnect' || type === 'openidconnect') {
         var val3 = (state.auth[name] && state.auth[name].value) || '';
         html += '<div class="auth-row"><label>Access Token</label><input class="param-input auth-input" data-name="' + esc(name) + '" data-kind="oauth2" value="' + esc(val3) + '" placeholder="粘贴 Access Token（将作为 Bearer 发送）"/></div>';
+        var flows = s.flows || {};
+        if (flows.authorizationCode || flows.implicit) {
+          html += '<div class="auth-row"><button class="btn btn-sm" type="button" data-oauth-authorize="' + esc(name) + '">浏览器授权 (OAuth2)</button></div>';
+        }
       } else {
         html += '<div class="muted small">暂不支持自动注入的类型：' + esc(type) + '</div>';
       }
@@ -569,6 +830,65 @@
     });
     html += '<div class="auth-row"><label>手动 Bearer Token</label><input id="auth-manual-bearer" class="param-input" value="' + esc(state.auth.manualBearer || '') + '"/></div>';
     body.innerHTML = html;
+  }
+
+  function base64Url(buf) {
+    var bytes = new Uint8Array(buf), bin = '';
+    for (var i = 0; i < bytes.length; i++) { bin += String.fromCharCode(bytes[i]); }
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+  async function startOAuth(name) {
+    var scheme = securitySchemes()[name] || {};
+    var flows = scheme.flows || {};
+    var flow = flows.authorizationCode || flows.implicit;
+    if (!flow) { showToast('未配置授权码/隐式流程'); return; }
+    var redirectUri = location.origin + location.pathname;
+    var clientId = window.prompt('OAuth2 Client ID', localStorage.getItem('zmeta_oauth_client_' + name) || '');
+    if (clientId === null) { return; }
+    try { localStorage.setItem('zmeta_oauth_client_' + name, clientId); } catch (e) { /* ignore */ }
+    var stateVal = Math.random().toString(36).slice(2);
+    var params = new URLSearchParams({ client_id: clientId, redirect_uri: redirectUri, response_type: flows.implicit ? 'token' : 'code', state: stateVal });
+    if (flow.scopes && Object.keys(flow.scopes).length) { params.set('scope', Object.keys(flow.scopes).join(' ')); }
+    var popup = window.open(flow.authorizationUrl + (flow.authorizationUrl.indexOf('?') >= 0 ? '&' : '?') + params.toString(), 'zmeta_oauth', 'width=560,height=680');
+    if (!popup) { showToast('弹窗被拦截，请允许弹窗'); return; }
+    var timer = setInterval(async function () {
+      try {
+        if (popup.closed) { clearInterval(timer); return; }
+        if (popup.location.origin !== location.origin) { return; }
+        var url = popup.location.href;
+        var ret = new URL(url);
+        var hash = new URLSearchParams((ret.hash || '').replace(/^#/, ''));
+        var token = hash.get('access_token') || ret.searchParams.get('access_token');
+        var code = ret.searchParams.get('code');
+        clearInterval(timer);
+        popup.close();
+        if (token) { saveOAuthToken(name, token); return; }
+        if (code) {
+          var secret = window.prompt('Client Secret（公共客户端可留空）', '') || '';
+          var body = new URLSearchParams({ grant_type: 'authorization_code', code: code, redirect_uri: redirectUri, client_id: clientId });
+          if (secret) { body.set('client_secret', secret); }
+          var headers = { 'Content-Type': 'application/x-www-form-urlencoded' };
+          if (!secret) { /* PKCE not requested; public clients may still allow */ }
+          var res = await fetch(flow.tokenUrl, { method: 'POST', headers: headers, body: body.toString() });
+          var data = await res.json();
+          if (!res.ok || !data.access_token) { throw new Error(data.error_description || data.error || ('token HTTP ' + res.status)); }
+          saveOAuthToken(name, data.access_token);
+        }
+      } catch (e) {
+        if (popup.closed) { clearInterval(timer); return; }
+        if (String(e.name) !== 'SecurityError' && String(e.message).indexOf('cross-origin') < 0) {
+          clearInterval(timer); try { popup.close(); } catch (x) { /* ignore */ }
+          showToast('OAuth2 授权失败：' + (e.message || e));
+        }
+      }
+    }, 500);
+  }
+  function saveOAuthToken(name, token) {
+    var inp = document.querySelector('.auth-input[data-name="' + name + '"]');
+    if (inp) { inp.value = token; }
+    state.auth[name] = { kind: 'oauth2', value: token };
+    saveAuth();
+    showToast('OAuth2 授权成功，已写入 Access Token');
   }
 
   function applyAuthFromModal() {
@@ -1116,6 +1436,13 @@
     if (cookiePairs.length && !headers['Cookie'] && !headers['cookie']) {
       headers['Cookie'] = cookiePairs.join('; ');
     }
+    parseGlobalParams().forEach(function (gp) {
+      if (gp.location === 'query') { urlObj.searchParams.set(gp.name, gp.value); }
+      else if (gp.location === 'cookie') {
+        var cp = headers['Cookie'] || headers['cookie'] || '';
+        headers['Cookie'] = (cp ? cp + '; ' : '') + gp.name + '=' + gp.value;
+      } else { headers[gp.name] = gp.value; }
+    });
     var method = item.method.toUpperCase();
     var body = null;
     var fields = [];
@@ -1199,6 +1526,7 @@
       var res = await fetch(req.url, fetchOpts);
       var ms = Math.round(performance.now() - started);
       var text = await res.text();
+      pushDebugHistory({ method: req.method, url: req.url, status: res.status, ms: ms, at: new Date().toISOString(), op: item.key || '' });
       var respHeaders = [];
       res.headers.forEach(function (v, k) { respHeaders.push(k + ': ' + v); });
       var curl = curlCommand(req);
@@ -1241,6 +1569,7 @@
         rawBtn.textContent = rawShown ? 'Pretty' : 'Raw';
       }); }
     } catch (e) {
+      pushDebugHistory({ method: req.method, url: req.url, status: 0, ms: Math.round(performance.now() - started), at: new Date().toISOString(), op: item.key || '', error: String(e.message || e) });
       var failCurl = curlCommand(req);
       showResultBox('<div class="resp-box"><div class="resp-head"><span class="badge delete">ERROR</span>' +
         '<span>' + esc(e.message || String(e)) + '</span></div>' +
@@ -1294,6 +1623,68 @@
     return camelizeDeep(data);
   }
 
+  function assetFilterQuery(base, extra) {
+    var qs = new URLSearchParams();
+    var f = state.assetFilter || {};
+    if (base === 'ep') {
+      if (f.repo) qs.set('repo', f.repo);
+      if (f.method) qs.set('method', f.method);
+      if (f.tag) qs.set('tag', f.tag);
+      if (f.keyword) qs.set('keyword', f.keyword);
+    } else {
+      if (f.repo) qs.set('repo', f.repo);
+      if (state.assetModelKeyword) qs.set('keyword', state.assetModelKeyword);
+    }
+    Object.keys(extra || {}).forEach(function (k) { qs.set(k, extra[k]); });
+    return qs.toString();
+  }
+  var endpointLoadSeq = 0;
+  async function reloadEndpointPage() {
+    if (!state.asset) { return; }
+    var seq = ++endpointLoadSeq;
+    try {
+      var p = await fetchAsset('endpoints/page?' + assetFilterQuery('ep', { offset: 0, limit: 300 }));
+      if (seq !== endpointLoadSeq) { return; }
+      state.asset.endpoints = p.items || [];
+      state.asset.epTotal = p.total || 0;
+      state.assetEpLimit = 300;
+      renderAssetEndpointRows();
+    } catch (e) { showToast('接口分页加载失败：' + (e.message || e)); }
+  }
+  var modelLoadSeq = 0;
+  async function reloadModelPage() {
+    if (!state.asset) { return; }
+    var seq = ++modelLoadSeq;
+    try {
+      var p = await fetchAsset('models/page?' + assetFilterQuery('model', { offset: 0, limit: 300 }));
+      if (seq !== modelLoadSeq) { return; }
+      state.asset.models = p.items || [];
+      state.asset.modelTotal = p.total || 0;
+      state.assetModelLimit = 300;
+      renderAssetModels();
+    } catch (e) { showToast('模型分页加载失败：' + (e.message || e)); }
+  }
+  async function loadMoreEndpoints() {
+    if (!state.asset) { return; }
+    try {
+      var p = await fetchAsset('endpoints/page?' + assetFilterQuery('ep', { offset: (state.asset.endpoints || []).length, limit: 300 }));
+      state.asset.endpoints = (state.asset.endpoints || []).concat(p.items || []);
+      state.asset.epTotal = p.total || state.asset.epTotal;
+      state.assetEpLimit = state.asset.endpoints.length;
+      renderAssetEndpointRows();
+    } catch (e) { showToast('加载更多失败：' + (e.message || e)); }
+  }
+  async function loadMoreModels() {
+    if (!state.asset) { return; }
+    try {
+      var p = await fetchAsset('models/page?' + assetFilterQuery('model', { offset: (state.asset.models || []).length, limit: 300 }));
+      state.asset.models = (state.asset.models || []).concat(p.items || []);
+      state.asset.modelTotal = p.total || state.asset.modelTotal;
+      state.assetModelLimit = state.asset.models.length;
+      renderAssetModels();
+    } catch (e) { showToast('加载更多失败：' + (e.message || e)); }
+  }
+
   async function loadAssets(force) {
     state.assetLoading = true;
     state.assetError = '';
@@ -1307,10 +1698,13 @@
       if (force) { await fetchAsset('refresh', { method: 'POST' }); }
       var results = await Promise.all([
         fetchAsset('overview'),
-        fetchAsset('endpoints'),
-        fetchAsset('models')
+        fetchAsset('endpoints/page?offset=0&limit=300'),
+        fetchAsset('models/page?offset=0&limit=300')
       ]);
-      state.asset = { overview: results[0] || {}, endpoints: results[1] || [], models: results[2] || [] };
+      var epPage = results[1] || {};
+      var modelPage = results[2] || {};
+      state.asset = { overview: results[0] || {}, endpoints: epPage.items || [], epTotal: epPage.total || 0,
+        models: modelPage.items || [], modelTotal: modelPage.total || 0 };
     } catch (e) {
       state.assetError = e.message || String(e);
     } finally {
@@ -1428,33 +1822,35 @@
         state.assetEpLimit = 300;
         var sel = $('asset-ep-tag');
         if (sel) { sel.value = state.assetFilter.tag; }
-        renderAssetEndpointRows();
+        reloadEndpointPage();
       });
     });
     var repoSel = $('asset-ep-repo');
     if (repoSel) {
       repoSel.value = state.assetFilter.repo;
-      repoSel.addEventListener('change', function (e) { state.assetFilter.repo = e.target.value; state.assetEpLimit = 300; renderAssetEndpointRows(); });
+      repoSel.addEventListener('change', function (e) { state.assetFilter.repo = e.target.value; state.assetEpLimit = 300; reloadEndpointPage(); });
     }
     var methodSel = $('asset-ep-method');
     if (methodSel) {
       methodSel.value = state.assetFilter.method;
-      methodSel.addEventListener('change', function (e) { state.assetFilter.method = e.target.value; state.assetEpLimit = 300; renderAssetEndpointRows(); });
+      methodSel.addEventListener('change', function (e) { state.assetFilter.method = e.target.value; state.assetEpLimit = 300; reloadEndpointPage(); });
     }
     var tagSel = $('asset-ep-tag');
     if (tagSel) {
       tagSel.value = state.assetFilter.tag;
-      tagSel.addEventListener('change', function (e) { state.assetFilter.tag = e.target.value; state.assetEpLimit = 300; renderAssetEndpointRows(); });
+      tagSel.addEventListener('change', function (e) { state.assetFilter.tag = e.target.value; state.assetEpLimit = 300; reloadEndpointPage(); });
     }
     var kwInput = $('asset-ep-kw');
     if (kwInput) {
       kwInput.value = state.assetFilter.keyword;
-      kwInput.addEventListener('input', function (e) { state.assetFilter.keyword = e.target.value || ''; state.assetEpLimit = 300; renderAssetEndpointRows(); });
+      var kwTimer = null;
+      kwInput.addEventListener('input', function (e) { state.assetFilter.keyword = e.target.value || ''; state.assetEpLimit = 300; clearTimeout(kwTimer); kwTimer = setTimeout(reloadEndpointPage, 200); });
     }
     var modelKw = $('asset-model-kw');
     if (modelKw) {
       modelKw.value = state.assetModelKeyword;
-      modelKw.addEventListener('input', function (e) { state.assetModelKeyword = e.target.value || ''; state.assetModelLimit = 300; renderAssetModels(); });
+      var mTimer = null;
+      modelKw.addEventListener('input', function (e) { state.assetModelKeyword = e.target.value || ''; state.assetModelLimit = 300; clearTimeout(mTimer); mTimer = setTimeout(reloadModelPage, 200); });
     }
     renderAssetHistory();
     renderAssetEndpointRows();
@@ -1579,7 +1975,8 @@
       return true;
     });
     var countEl = $('asset-ep-count');
-    if (countEl) { countEl.textContent = '(' + rows.length + '/' + list.length + ')'; }
+    var epTotal = state.asset.epTotal != null ? state.asset.epTotal : list.length;
+    if (countEl) { countEl.textContent = '(' + rows.length + '/' + epTotal + '，已加载 ' + list.length + ')'; }
     if (!rows.length) {
       box.innerHTML = '<div class="muted" style="padding:12px">没有匹配的接口。</div>';
       return;
@@ -1600,13 +1997,13 @@
       html += '<td>' + (e.deprecated ? '<span class="status-chip error">废弃</span>' : '') + '</td></tr>';
     });
     html += '</tbody></table>';
-    if (rows.length > limit) {
-      html += '<div style="padding:8px"><button id="asset-ep-more" class="btn btn-sm">加载更多（还剩 ' + (rows.length - limit) + ' 条，共 ' + rows.length + ' 条）</button></div>';
+    if (list.length < epTotal || rows.length > limit) {
+      html += '<div style="padding:8px"><button id="asset-ep-more" class="btn btn-sm">加载更多（服务端共 ' + epTotal + ' 条，已加载 ' + list.length + ' 条）</button></div>';
     }
     box.innerHTML = html;
     var moreBtn = $('asset-ep-more');
     if (moreBtn) {
-      moreBtn.addEventListener('click', function () { state.assetEpLimit = limit + 300; renderAssetEndpointRows(); });
+      moreBtn.addEventListener('click', function () { loadMoreEndpoints(); });
     }
   }
 
@@ -1620,7 +2017,8 @@
       return [m.repo, m.code, m.name, m.module, m.description].join(' ').toLowerCase().indexOf(kw) >= 0;
     });
     var countEl = $('asset-model-count');
-    if (countEl) { countEl.textContent = '(' + rows.length + '/' + list.length + ')'; }
+    var modelTotal = state.asset.modelTotal != null ? state.asset.modelTotal : list.length;
+    if (countEl) { countEl.textContent = '(' + rows.length + '/' + modelTotal + '，已加载 ' + list.length + ')'; }
     if (!rows.length) {
       box.innerHTML = '<div class="muted">没有匹配的模型。</div>';
       return;
@@ -1650,13 +2048,13 @@
       }
       html += '</div>';
     });
-    if (rows.length > limit) {
-      html += '<div style="padding:8px"><button id="asset-model-more" class="btn btn-sm">加载更多（还剩 ' + (rows.length - limit) + ' 个，共 ' + rows.length + ' 个）</button></div>';
+    if (list.length < modelTotal || rows.length > limit) {
+      html += '<div style="padding:8px"><button id="asset-model-more" class="btn btn-sm">加载更多（服务端共 ' + modelTotal + ' 个，已加载 ' + list.length + ' 个）</button></div>';
     }
     box.innerHTML = html;
     var moreBtn = $('asset-model-more');
     if (moreBtn) {
-      moreBtn.addEventListener('click', function () { state.assetModelLimit = limit + 300; renderAssetModels(); });
+      moreBtn.addEventListener('click', function () { loadMoreModels(); });
     }
   }
 
@@ -1822,6 +2220,24 @@
     });
     $('sidebar-mask').addEventListener('click', closeMobileSidebar);
     $('auth-btn').addEventListener('click', openModal);
+    $('auth-body').addEventListener('click', function (e) {
+      var b = e.target.closest ? e.target.closest('[data-oauth-authorize]') : null;
+      if (b) { startOAuth(b.getAttribute('data-oauth-authorize')); }
+    });
+    $('global-btn').addEventListener('click', function () {
+      var v = window.prompt('全局参数：每行 "位置:名称:值"，位置为 header/query/cookie（默认 header）\n例如：header:X-Tenant-Id: 1001', state.globalParams);
+      if (v === null) { return; }
+      state.globalParams = v;
+      try { localStorage.setItem('zmeta_openapi_global_params', v); } catch (e) { /* ignore */ }
+      showToast('全局参数已保存');
+    });
+    $('lang-btn').addEventListener('click', function () {
+      state.lang = state.lang === 'en' ? 'zh' : 'en';
+      try { localStorage.setItem('zmeta_openapi_lang', state.lang); } catch (e) { /* ignore */ }
+      applyLang();
+      renderNav();
+      if (state.view === 'overview') { renderOverview(); }
+    });
     $('auth-close').addEventListener('click', closeModal);
     $('auth-save').addEventListener('click', applyAuthFromModal);
     $('auth-clear').addEventListener('click', function () {
@@ -1891,4 +2307,5 @@
   } else {
     boot();
   }
+  applyLang();
 })();

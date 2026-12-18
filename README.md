@@ -40,8 +40,8 @@
 | 注解体系扩展 | `z-meta-api` 的 `@BizMethod` / `@BizParam` / `@BizApi` / `@BizCause` | 方法（业务名/操作类型/幂等）、参数（必填/位置/引用模型/字典）、端点（摘要/标签/废弃）、因果链（因为/条件/导致/权重）—— 零依赖，宿主只引 `z-meta-api` 即可标注 |
 | 接口契约采集 | `ApiContractCollector`（扫 `@RestController`） | 路径与 HTTP 方法一律取自 Spring 映射注解，`@Biz*` 只补业务语义；产出 `BizApiDTO` 端点契约 |
 | 自研 OpenAPI 文档 | `MetaDocumentController` + `OpenApiDocumentGenerator` | `GET /api/meta/openapi.json`：OpenAPI 3.1 文档 + `components.schemas` 业务模型 + 参数 `x-refModel`/`x-dictCode` + 端点 `x-operation` + 顶层 `x-causes` |
-| 自研 OpenAPI 文档 UI | `MetaOpenApiUiController` + `META-INF/meta-openapi-ui/` 静态资源 | `GET /api/meta/openapi-ui/`：零第三方依赖的 Swagger UI 等价页面——按 Tag 分组/搜索/方法过滤、参数与请求体表单、Try it out 真实发包、cURL 生成、鉴权（Bearer/Basic/API Key）、Schema 模型展开、外部 spec URL 加载、深链、深浅色；`GET /config` 返回默认 spec 地址与 `assetsEnabled` 能力位（宿主未装配资产归纳时顶栏按钮自动隐藏）；顶栏「资产归纳」视图展示跨仓 API 资产总览，支持导出 JSON、历史快照与版本对比、接口/模型增量加载 |
-| 跨仓 API 资产归纳 | `ApiAssetController` + `ApiAssetService` | 主动感知本进程、`z.meta.assets.repos` 显式仓库与 Z-Config 命名中心注册实例（自动附带 `z.config.internal-token` 内部令牌；命名实例优先读元数据 `baseUrl`/`scheme`/`contextPath`），抓取各仓 `/api/meta/openapi.json`（404 回退 `/v3/api-docs`、`/v2/api-docs`），归纳仓库摘要、接口清单、数据模型、标签分布与全局方法分布；`z.meta.assets.enabled=false` 可关闭；all-in-one 自产文档默认按模块/标签/包名拆分为多仓条目；快照按内容签名去重落盘（`history-enabled`/`history-dir`/`history-limit`），支持历史列表、任意两版 diff 与全量 JSON 导出；结果带 TTL 缓存，支持强制刷新 |
+| 自研 OpenAPI 文档 UI | `MetaOpenApiUiController` + `META-INF/meta-openapi-ui/` 静态资源 | `GET /api/meta/openapi-ui/`：零第三方依赖的 Swagger UI 等价页面——按 Tag 分组/搜索/方法过滤、JSON/YAML spec 解析、参数与请求体表单、Try it out 真实发包、cURL 生成、鉴权（Bearer/Basic/API Key/OAuth2 浏览器授权）、全局请求参数、调试历史、Schema 模型展开、外部 spec URL 加载、离线 HTML/Markdown/Word 文档导出、深链、中英文切换、深浅色；`GET /config` 返回默认 spec 地址与 `assetsEnabled` 能力位（宿主未装配资产归纳时顶栏按钮自动隐藏）；顶栏「资产归纳」视图展示跨仓 API 资产总览，支持导出 JSON、历史快照与版本对比、接口/模型增量加载 |
+| 跨仓 API 资产归纳 | `ApiAssetController` + `ApiAssetService` | 主动感知本进程、`z.meta.assets.repos` 显式仓库与 Z-Config 命名中心注册实例（自动附带 `z.config.internal-token` 内部令牌；命名实例优先读元数据 `baseUrl`/`scheme`/`contextPath`），抓取各仓 `/api/meta/openapi.json`（404 回退 `/v3/api-docs`、`/v2/api-docs`），归纳仓库摘要、接口清单、数据模型、标签分布与全局方法分布；`z.meta.assets.enabled=false` 可关闭；all-in-one 自产文档默认按模块/标签/包名拆分为多仓条目；快照按内容签名去重落盘（`history-enabled`/`history-dir`/`history-limit`，共享目录可跨副本共享历史），支持后台定时刷新（`schedule-enabled`/`refresh-interval-seconds`）、服务端分页、历史列表、任意两版 diff 与全量 JSON 导出，默认脱敏 baseUrl/git 等内部信息（`expose-internal=true` 可放开）；结果带 TTL 缓存，支持强制刷新 |
 | 因果链导出 | `MetaDocumentController` | `GET /api/meta/causes`（因果边）、`GET /api/meta/methods`（方法元数据）—— 供认知板块摄取 |
 | 技术资源台账 | `ResourceController` + `ResourceCollector` + `ResourceProviderRegistry` | 各模块实现 `ResourceProvider`（在 `z-meta-api`）主动上报数据库/缓存/队列/模型服务/存储桶，z-meta 自动登记并落库 `z_resource`；`POST /api/meta/resource/collect` 触发采集，`GET /list` 查台账，`GET /providers` 查上报方花名册 |
 | 健康检查 | `HealthController`（bean 名 `metaHealthController`） | 固定返回 `z-meta is running` |
@@ -168,7 +168,7 @@ exec 形式 ENTRYPOINT，不经过 shell，所以 `JAVA_OPTS`、`SPRING_PROFILES
 | `/api/private-config` | `PrivateConfigController` | `GET /list`、`GET /get`、`GET /get-by-key`、`POST`、`PUT`、`DELETE` |
 | `/api/meta` | `BizModelController` | `GET /models`、`GET /models/{code}`、`GET /models/module/{module}` |
 | `/api/meta/resource` | `ResourceController` | `POST /collect`、`GET /list`、`GET /providers` |
-| `/api/meta/assets` | `ApiAssetController` | `GET /overview`、`GET /repos`、`GET /endpoints`、`GET /models`、`POST /refresh`、`GET /history`、`GET /diff`、`GET /export` |
+| `/api/meta/assets` | `ApiAssetController` | `GET /overview`、`GET /repos`、`GET /endpoints`、`GET /models`、`GET /endpoints/page`、`GET /models/page`、`POST /refresh`、`GET /history`、`GET /diff`、`GET /export` |
 | `/api/health` | `HealthController` | `GET` → `z-meta is running` |
 
 以下两只控制器已随纯能力下沉到 `z-meta-openapi`（由 `z-meta-openapi` 自动装配，被 `z-meta-starter` 与 `z-meta-web` 共用）：

@@ -89,6 +89,15 @@ public class ApiAssetProperties {
     /** 保留的历史快照数量. */
     private int historyLimit = 30;
 
+    /** 是否启用后台定时刷新快照. */
+    private boolean scheduleEnabled = true;
+
+    /** 后台定时刷新间隔（秒）. */
+    private int refreshIntervalSeconds = 300;
+
+    /** 对外返回时是否暴露 baseUrl/specUrl/git 等内部信息；默认脱敏. */
+    private boolean exposeInternal = false;
+
     /** 聚合快照缓存时间（秒）. */
     private int cacheTtlSeconds = 30;
 
@@ -253,6 +262,13 @@ public class ApiAssetProperties {
     public int getHistoryLimit() {
         return historyLimit;
     }
+
+    public boolean isScheduleEnabled() { return scheduleEnabled; }
+    public void setScheduleEnabled(boolean scheduleEnabled) { this.scheduleEnabled = scheduleEnabled; }
+    public int getRefreshIntervalSeconds() { return refreshIntervalSeconds; }
+    public void setRefreshIntervalSeconds(int refreshIntervalSeconds) { this.refreshIntervalSeconds = refreshIntervalSeconds; }
+    public boolean isExposeInternal() { return exposeInternal; }
+    public void setExposeInternal(boolean exposeInternal) { this.exposeInternal = exposeInternal; }
 
     public void setHistoryLimit(int historyLimit) {
         this.historyLimit = historyLimit;

@@ -34,7 +34,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
+import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
 
 /**
  * 跨仓 OpenAPI 资产感知与归纳。
@@ -69,6 +75,7 @@ public class ApiAssetService {
     private volatile String lastHistorySignature;
     private volatile Snapshot cached;
     private volatile long cachedAt;
+    private ScheduledExecutorService scheduler;
 
     public ApiAssetService(ApiAssetProperties props,
                            Environment environment,
@@ -80,6 +87,30 @@ public class ApiAssetService {
         factory.setConnectTimeout(props.getConnectTimeoutMs());
         factory.setReadTimeout(props.getReadTimeoutMs());
         this.restClient = RestClient.builder().requestFactory(factory).build();
+    }
+
+    @PostConstruct
+    public void startScheduler() {
+        if (!props.isScheduleEnabled()) return;
+        long interval = Math.max(10, props.getRefreshIntervalSeconds());
+        scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "z-meta-asset-snapshot");
+            t.setDaemon(true);
+            return t;
+        });
+        scheduler.scheduleWithFixedDelay(() -> {
+            try {
+                snapshot(true);
+            } catch (Throwable ignored) {
+            }
+        }, interval, interval, TimeUnit.SECONDS);
+    }
+
+    @PreDestroy
+    public void stopScheduler() {
+        if (scheduler != null) {
+            scheduler.shutdownNow();
+        }
     }
 
     public ApiAssetModels.Overview overview() {
@@ -132,6 +163,31 @@ public class ApiAssetService {
         return out;
     }
 
+    public ApiAssetModels.Page<ApiAssetModels.EndpointAsset> endpointsPage(String repo, String method, String tag, String keyword,
+                                                                              int offset, int limit) {
+        List<ApiAssetModels.EndpointAsset> all = endpoints(repo, method, tag, keyword);
+        int off = Math.max(0, offset);
+        int lim = limit <= 0 ? 100 : Math.min(limit, 1000);
+        ApiAssetModels.Page<ApiAssetModels.EndpointAsset> page = new ApiAssetModels.Page<>();
+        page.setTotal(all.size());
+        page.setOffset(off);
+        page.setLimit(lim);
+        page.setItems(off >= all.size() ? Collections.emptyList() : new ArrayList<>(all.subList(off, Math.min(all.size(), off + lim))));
+        return page;
+    }
+
+    public ApiAssetModels.Page<ApiAssetModels.ModelAsset> modelsPage(String repo, String keyword, int offset, int limit) {
+        List<ApiAssetModels.ModelAsset> all = models(repo, keyword);
+        int off = Math.max(0, offset);
+        int lim = limit <= 0 ? 100 : Math.min(limit, 1000);
+        ApiAssetModels.Page<ApiAssetModels.ModelAsset> page = new ApiAssetModels.Page<>();
+        page.setTotal(all.size());
+        page.setOffset(off);
+        page.setLimit(lim);
+        page.setItems(off >= all.size() ? Collections.emptyList() : new ArrayList<>(all.subList(off, Math.min(all.size(), off + lim))));
+        return page;
+    }
+
     private Snapshot snapshot(boolean force) {
         long now = System.currentTimeMillis();
         long ttlMs = Math.max(0, props.getCacheTtlSeconds()) * 1000L;
@@ -145,6 +201,7 @@ public class ApiAssetService {
                 return cached;
             }
             Snapshot fresh = buildSnapshot();
+            sanitize(fresh);
             cached = fresh;
             cachedAt = System.currentTimeMillis();
             persistSnapshot(fresh);
@@ -1058,6 +1115,24 @@ public class ApiAssetService {
         return Paths.get(System.getProperty("java.io.tmpdir"), "z-meta-asset-history");
     }
 
+    private void sanitize(Snapshot snapshot) {
+        if (props.isExposeInternal() || snapshot == null || snapshot.overview == null) return;
+        ApiAssetModels.DiscoveryInfo d = snapshot.overview.getDiscovery();
+        if (d != null) {
+            d.setNamingServerAddr("");
+            if (d.isNamingFailed()) d.setNamingError("命名中心不可达");
+        }
+        if (snapshot.overview.getRepos() != null) {
+            for (ApiAssetModels.RepoAsset r : snapshot.overview.getRepos()) {
+                r.setBaseUrl("");
+                r.setSpecUrl("");
+                r.setGitCommit("");
+                r.setGitBranch("");
+                if (r.getError() != null && !r.getError().isEmpty()) r.setError("拉取失败（详情已脱敏）");
+            }
+        }
+    }
+
     private void persistSnapshot(Snapshot snapshot) {
         if (!props.isHistoryEnabled()) return;
         String signature = snapshotSignature(snapshot);
@@ -1065,10 +1140,11 @@ public class ApiAssetService {
             try {
                 Path dir = historyDir();
                 Files.createDirectories(dir);
-                if (lastHistorySignature == null) {
-                    lastHistorySignature = latestStoredSignature(dir);
+                String latest = latestStoredSignature(dir);
+                if (signature.equals(latest)) {
+                    lastHistorySignature = signature;
+                    return;
                 }
-                if (signature.equals(lastHistorySignature)) return;
                 long now = System.currentTimeMillis();
                 String id = String.valueOf(now);
                 while (Files.exists(dir.resolve("snapshot-" + id + ".json"))) {
@@ -1100,7 +1176,7 @@ public class ApiAssetService {
     }
 
     private void writeAtomic(Path target, Object value) throws Exception {
-        Path tmp = target.resolveSibling(target.getFileName() + ".tmp");
+        Path tmp = target.resolveSibling(target.getFileName() + "." + UUID.randomUUID() + ".tmp");
         objectMapper.writerWithDefaultPrettyPrinter().writeValue(tmp.toFile(), value);
         Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
     }

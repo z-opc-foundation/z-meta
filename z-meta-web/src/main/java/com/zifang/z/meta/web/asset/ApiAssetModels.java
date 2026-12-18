@@ -344,4 +344,20 @@ public final class ApiAssetModels {
         public List<String> getChangedModels() { return changedModels; }
         public void setChangedModels(List<String> changedModels) { this.changedModels = changedModels; }
     }
+
+    /** 服务端分页结果。 */
+    public static class Page<T> {
+        private List<T> items = new ArrayList<>();
+        private int total;
+        private int offset;
+        private int limit;
+        public List<T> getItems() { return items; }
+        public void setItems(List<T> items) { this.items = items; }
+        public int getTotal() { return total; }
+        public void setTotal(int total) { this.total = total; }
+        public int getOffset() { return offset; }
+        public void setOffset(int offset) { this.offset = offset; }
+        public int getLimit() { return limit; }
+        public void setLimit(int limit) { this.limit = limit; }
+    }
 }

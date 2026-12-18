@@ -88,6 +88,34 @@ public class ApiAssetController {
     }
 
     /**
+     * 服务端分页查询接口资产清单。
+     */
+    @GetMapping("/endpoints/page")
+    @BizApi(summary = "分页查询跨仓接口资产", description = "支持仓库/方法/标签/关键词过滤与 offset/limit 服务端分页。", tags = { "z-meta" })
+    public Result<ApiAssetModels.Page<ApiAssetModels.EndpointAsset>> endpointsPage(
+            @RequestParam(required = false) String repo,
+            @RequestParam(required = false) String method,
+            @RequestParam(required = false) String tag,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "0") int offset,
+            @RequestParam(defaultValue = "100") int limit) {
+        return Result.success(apiAssetService.endpointsPage(repo, method, tag, keyword, offset, limit));
+    }
+
+    /**
+     * 服务端分页查询数据模型资产清单。
+     */
+    @GetMapping("/models/page")
+    @BizApi(summary = "分页查询跨仓数据模型资产", description = "支持仓库/关键词过滤与 offset/limit 服务端分页。", tags = { "z-meta" })
+    public Result<ApiAssetModels.Page<ApiAssetModels.ModelAsset>> modelsPage(
+            @RequestParam(required = false) String repo,
+            @RequestParam(required = false) String keyword,
+            @RequestParam(defaultValue = "0") int offset,
+            @RequestParam(defaultValue = "100") int limit) {
+        return Result.success(apiAssetService.modelsPage(repo, keyword, offset, limit));
+    }
+
+    /**
      * 强制刷新资产快照（忽略 TTL 缓存重新感知各仓）。
      *
      * @return 刷新后的资产总览

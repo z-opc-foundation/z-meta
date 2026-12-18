@@ -374,6 +374,8 @@ class ApiAssetServiceTest {
         props.setConnectTimeoutMs(1000);
         props.setReadTimeoutMs(2000);
         props.setHistoryEnabled(false);
+        props.setScheduleEnabled(false);
+        props.setExposeInternal(true);
         return props;
     }
 
