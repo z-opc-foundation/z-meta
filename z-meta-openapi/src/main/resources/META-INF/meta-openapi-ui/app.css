@@ -321,3 +321,30 @@ details.collapsible .collapsible-body { padding: 10px; }
   .doc-title { max-width: 140px; }
   table { display: block; overflow-x: auto; }
 }
+
+/* ---------- 跨仓 API 资产归纳 ---------- */
+.asset-toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.asset-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.asset-controls .param-input { width: auto; min-width: 130px; max-width: 240px; }
+.asset-controls .param-input.grow { flex: 1; min-width: 180px; }
+.asset-table-wrap { overflow-x: auto; }
+.asset-table-wrap table { min-width: 760px; }
+.asset-method { font-weight: 700; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.asset-path { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; word-break: break-all; }
+.status-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 12px; border: 1px solid var(--border); white-space: nowrap; }
+.status-chip.ok { color: var(--post); border-color: var(--post); background: color-mix(in srgb, var(--post) 10%, transparent); }
+.status-chip.error { color: var(--delete); border-color: var(--delete); background: color-mix(in srgb, var(--delete) 10%, transparent); }
+.asset-error { color: var(--delete); font-size: 12px; word-break: break-word; }
+.asset-muted { color: var(--muted); font-size: 12px; }
+.asset-link { color: var(--accent-text); text-decoration: none; }
+.asset-link:hover { text-decoration: underline; }
+.asset-tag-list { display: flex; gap: 4px; flex-wrap: wrap; }
+.asset-shared { color: var(--patch); border-color: var(--patch); }
+.asset-model-card { border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin-bottom: 10px; background: var(--panel); }
+.asset-model-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.asset-model-fields { margin-top: 8px; }
+.asset-steps { margin: 0; padding-left: 18px; color: var(--muted); font-size: 12px; line-height: 1.8; }
+.asset-warning { border: 1px solid var(--put); color: var(--put); background: color-mix(in srgb, var(--put) 8%, transparent); border-radius: 6px; padding: 8px 10px; margin-top: 10px; font-size: 12px; }
+body.dark .status-chip.ok { background: rgba(22, 163, 74, .14); }
+body.dark .status-chip.error { background: rgba(220, 38, 38, .14); }
+body.dark .asset-warning { background: rgba(217, 119, 6, .12); }

@@ -15,7 +15,12 @@
     modelsFilter: '',
     auth: loadAuth(),
     tryOpen: false,
-    lastResp: null
+    lastResp: null,
+    asset: null,
+    assetLoading: false,
+    assetError: '',
+    assetFilter: { repo: '', method: '', tag: '', keyword: '' },
+    assetModelKeyword: ''
   };
 
   function $(id) { return document.getElementById(id); }
@@ -1073,6 +1078,270 @@
     }
   }
 
+  /* ---------- cross-repo asset inventory ---------- */
+
+  function assetBase() {
+    return new URL('../assets/', location.href).toString();
+  }
+
+  async function fetchAsset(path, options) {
+    var opts = options || {};
+    var headers = opts.headers || {};
+    headers['Accept'] = 'application/json';
+    opts.headers = headers;
+    var res = await fetch(assetBase() + path, opts);
+    var text = await res.text();
+    var json = null;
+    try { json = text ? JSON.parse(text) : null; } catch (e) { throw new Error('资产接口返回非 JSON（HTTP ' + res.status + '）'); }
+    if (!res.ok) {
+      var msg = json && (json.message || json.msg || json.error) ? (json.message || json.msg || json.error) : ('HTTP ' + res.status);
+      throw new Error(msg);
+    }
+    if (json && typeof json === 'object' && Object.prototype.hasOwnProperty.call(json, 'success')) {
+      if (!json.success) { throw new Error(json.message || json.msg || '资产接口返回失败'); }
+      return json.data;
+    }
+    return json;
+  }
+
+  async function loadAssets(force) {
+    state.assetLoading = true;
+    state.assetError = '';
+    renderAssets();
+    try {
+      if (force) { await fetchAsset('refresh', { method: 'POST' }); }
+      var results = await Promise.all([
+        fetchAsset('overview'),
+        fetchAsset('endpoints'),
+        fetchAsset('models')
+      ]);
+      state.asset = { overview: results[0] || {}, endpoints: results[1] || [], models: results[2] || [] };
+    } catch (e) {
+      state.assetError = e.message || String(e);
+    } finally {
+      state.assetLoading = false;
+      if (state.view === 'assets') { renderAssets(); }
+    }
+  }
+
+  function renderAssets() {
+    if (state.view !== 'assets') { return; }
+    $('models-panel').classList.add('hidden');
+    var detail = $('detail');
+    detail.classList.remove('hidden');
+    if (state.assetLoading && !state.asset) {
+      detail.innerHTML = '<div class="empty">正在感知各仓 API 资产…</div>';
+      return;
+    }
+    if (state.assetError && !state.asset) {
+      detail.innerHTML = '<div class="overview-card"><h1 class="overview-title">跨仓 API 资产归纳</h1>'
+        + '<div class="empty" style="margin-top:16px"><b>资产接口不可用：</b>' + esc(state.assetError)
+        + '<br/><span class="small">资产归纳由 z-meta-web 的 /api/meta/assets/** 提供；纯 starter 宿主未装配该接口。</span>'
+        + '<div style="margin-top:12px"><button id="asset-retry" class="btn btn-primary">重试</button></div></div></div>';
+      var retryBtn = $('asset-retry');
+      if (retryBtn) { retryBtn.addEventListener('click', function () { state.asset = null; loadAssets(false); }); }
+      return;
+    }
+    var a = state.asset || { overview: {}, endpoints: [], models: [] };
+    var ov = a.overview || {};
+    var s = ov.summary || {};
+    var srcLabels = { self: '本进程', config: '显式配置', naming: 'Z-Config命名' };
+    var html = '<div class="overview-card">';
+    html += '<div class="overview-head"><div><h1 class="overview-title">跨仓 API 资产归纳</h1>';
+    html += '<div class="muted small" style="margin-top:6px">快照 ' + esc(ov.generatedAt || '') + ' · 由 z-meta 主动感知各仓 OpenAPI 文档</div></div>';
+    html += '<div class="asset-toolbar"><button id="asset-refresh-btn" class="btn btn-primary btn-sm">' + (state.assetLoading ? '刷新中…' : '刷新资产') + '</button></div></div>';
+    html += '<div class="overview-stats">';
+    html += statCard(s.repoCount || 0, '已感知仓库');
+    html += statCard(s.okRepoCount || 0, '成功');
+    html += statCard(s.failedRepoCount || 0, '失败');
+    html += statCard(s.endpointCount || 0, '接口总数');
+    html += statCard(s.uniquePathCount || 0, '去重路径');
+    html += statCard(s.modelCount || 0, '数据模型');
+    html += statCard(s.uniqueModelCount || 0, '去重模型');
+    html += statCard(s.tagCount || 0, '接口分组');
+    html += statCard(s.causeCount || 0, '因果边');
+    html += '</div>';
+    var methods = ov.methods || {};
+    html += '<div class="overview-section"><div class="section-title">方法分布</div><div class="meta-row">';
+    Object.keys(methods).forEach(function (m) {
+      if (!methods[m]) { return; }
+      html += '<span class="chip"><span class="badge ' + esc(m.toLowerCase()) + '" style="display:inline-flex;margin-right:4px">' + esc(m) + '</span>' + methods[m] + '</span>';
+    });
+    if (!Object.keys(methods).some(function (m) { return methods[m]; })) { html += '<span class="muted">暂无接口</span>'; }
+    html += '</div></div>';
+    var disc = ov.discovery || {};
+    html += '<div class="overview-section"><div class="section-title">感知来源</div><div class="kv-list">';
+    html += '<div class="kv-key">显式配置</div><div>' + esc(disc.configuredRepoCount || 0) + ' 个仓库地址</div>';
+    html += '<div class="kv-key">本进程</div><div>' + (disc.includeSelf ? '已纳入' : '未纳入') + '</div>';
+    html += '<div class="kv-key">Z-Config 命名</div><div>' + (disc.namingEnabled ? ('已启用 · ' + esc(disc.namingServerAddr || '')) : '未启用') + '</div>';
+    html += '</div>';
+    if (disc.namingFailed && disc.namingError) { html += '<div class="asset-warning">命名中心拉取失败：' + esc(disc.namingError) + '</div>'; }
+    html += '<div class="asset-steps" style="margin-top:8px">发现顺序：本进程自产文档 → z.meta.assets.repos 显式地址 → Z-Config 命名中心健康实例；每仓首选 /api/meta/openapi.json，404 回退 /v3/api-docs、/v2/api-docs。</div>';
+    html += '</div>';
+    var tags = ov.tags || [];
+    html += '<div class="overview-section"><div class="section-title">标签分布（' + tags.length + '）</div><div class="tag-cards">';
+    tags.slice(0, 60).forEach(function (t) {
+      html += '<button class="tag-card asset-tag-card" data-tag="' + esc(t.name) + '" title="' + esc((t.repos || []).join('、')) + '"><span>' + esc(t.name) + '</span><span class="count">' + t.count + ' / ' + (t.repoCount || 0) + '仓</span></button>';
+    });
+    if (!tags.length) { html += '<span class="muted">暂无标签</span>'; }
+    html += '</div></div>';
+    var repos = ov.repos || [];
+    html += '<div class="overview-section"><div class="section-title">仓库明细（' + repos.length + '）</div><div class="asset-table-wrap"><table><thead><tr><th>仓库</th><th>来源</th><th>状态</th><th>文档</th><th>接口</th><th>模型</th><th>分组</th><th>因果</th><th>耗时</th><th>说明</th></tr></thead><tbody>';
+    repos.forEach(function (r) {
+      var status = r.status === 'ok' ? '<span class="status-chip ok">成功</span>' : '<span class="status-chip error">失败</span>';
+      var doc = '';
+      if (r.title) { doc += '<div>' + esc(r.title) + (r.version ? ' <span class="asset-muted">v' + esc(r.version) + '</span>' : '') + '</div>'; }
+      if (r.gitCommit) { doc += '<div class="asset-muted">git ' + esc(String(r.gitCommit).slice(0, 8)) + (r.gitBranch ? ' · ' + esc(r.gitBranch) : '') + '</div>'; }
+      var baseUrl = r.baseUrl || '';
+      var urlCell = baseUrl.indexOf('http') === 0
+        ? '<a class="asset-link" href="' + esc(baseUrl + '/api/meta/openapi-ui/') + '" target="_blank" rel="noopener">' + esc(baseUrl) + '</a>'
+        : esc(baseUrl);
+      var note = r.status === 'ok' ? (r.artifactId ? '<span class="asset-muted">' + esc(r.artifactId) + '</span>' : '')
+        : '<span class="asset-error">' + esc(r.error || '') + '</span>';
+      html += '<tr><td><b>' + esc(r.name) + '</b><div class="asset-muted">' + urlCell + '</div></td>';
+      html += '<td>' + esc(srcLabels[r.source] || r.source || '') + '</td>';
+      html += '<td>' + status + '</td><td>' + (doc || '<span class="asset-muted">-</span>') + '</td>';
+      html += '<td>' + (r.endpointCount || 0) + '</td><td>' + (r.modelCount || 0) + '</td><td>' + (r.tagCount || 0) + '</td><td>' + (r.causeCount || 0) + '</td>';
+      html += '<td>' + (r.latencyMs != null ? r.latencyMs + 'ms' : '-') + '</td><td>' + note + '</td></tr>';
+    });
+    if (!repos.length) { html += '<tr><td colspan="10" class="muted">暂无仓库；可在 z.meta.assets.repos 配置或启用 Z-Config 命名中心。</td></tr>'; }
+    html += '</tbody></table></div></div></div>';
+    html += '<div class="panel"><div class="panel-head"><div class="section-title">接口清单 <span id="asset-ep-count" class="asset-muted"></span></div></div>';
+    html += '<div class="asset-controls">';
+    html += '<select id="asset-ep-repo" class="param-input"><option value="">全部仓库</option>' + repos.map(function (r) { return '<option value="' + esc(r.name) + '">' + esc(r.name) + '</option>'; }).join('') + '</select>';
+    html += '<select id="asset-ep-method" class="param-input"><option value="">全部方法</option>' + ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'HEAD', 'OPTIONS', 'TRACE'].map(function (m) { return '<option value="' + m + '">' + m + '</option>'; }).join('') + '</select>';
+    html += '<select id="asset-ep-tag" class="param-input"><option value="">全部标签</option>' + tags.map(function (t) { return '<option value="' + esc(t.name) + '">' + esc(t.name) + ' (' + t.count + ')</option>'; }).join('') + '</select>';
+    html += '<input id="asset-ep-kw" class="param-input grow" placeholder="搜索路径 / 摘要 / 标签 / 操作类型"/>';
+    html += '</div><div id="asset-ep-list" class="asset-table-wrap"></div></div>';
+    html += '<div class="panel"><div class="panel-head"><div class="section-title">数据模型 <span id="asset-model-count" class="asset-muted"></span></div>'
+      + '<input id="asset-model-kw" class="param-input" style="max-width:240px" placeholder="搜索模型 / 模块 / 仓库"/></div>';
+    html += '<div id="asset-model-list"></div></div>';
+    detail.innerHTML = html;
+
+    var refreshBtn = $('asset-refresh-btn');
+    if (refreshBtn) { refreshBtn.addEventListener('click', function () { loadAssets(true); }); }
+    detail.querySelectorAll('.asset-tag-card').forEach(function (card) {
+      card.addEventListener('click', function () {
+        state.assetFilter.tag = card.getAttribute('data-tag') || '';
+        var sel = $('asset-ep-tag');
+        if (sel) { sel.value = state.assetFilter.tag; }
+        renderAssetEndpointRows();
+      });
+    });
+    var repoSel = $('asset-ep-repo');
+    if (repoSel) {
+      repoSel.value = state.assetFilter.repo;
+      repoSel.addEventListener('change', function (e) { state.assetFilter.repo = e.target.value; renderAssetEndpointRows(); });
+    }
+    var methodSel = $('asset-ep-method');
+    if (methodSel) {
+      methodSel.value = state.assetFilter.method;
+      methodSel.addEventListener('change', function (e) { state.assetFilter.method = e.target.value; renderAssetEndpointRows(); });
+    }
+    var tagSel = $('asset-ep-tag');
+    if (tagSel) {
+      tagSel.value = state.assetFilter.tag;
+      tagSel.addEventListener('change', function (e) { state.assetFilter.tag = e.target.value; renderAssetEndpointRows(); });
+    }
+    var kwInput = $('asset-ep-kw');
+    if (kwInput) {
+      kwInput.value = state.assetFilter.keyword;
+      kwInput.addEventListener('input', function (e) { state.assetFilter.keyword = e.target.value || ''; renderAssetEndpointRows(); });
+    }
+    var modelKw = $('asset-model-kw');
+    if (modelKw) {
+      modelKw.value = state.assetModelKeyword;
+      modelKw.addEventListener('input', function (e) { state.assetModelKeyword = e.target.value || ''; renderAssetModels(); });
+    }
+    renderAssetEndpointRows();
+    renderAssetModels();
+  }
+
+  function renderAssetEndpointRows() {
+    var box = $('asset-ep-list');
+    if (!box || !state.asset) { return; }
+    var list = state.asset.endpoints || [];
+    var f = state.assetFilter;
+    var kw = (f.keyword || '').trim().toLowerCase();
+    var rows = list.filter(function (e) {
+      if (f.repo && e.repo !== f.repo) { return false; }
+      if (f.method && e.method !== f.method) { return false; }
+      if (f.tag && (e.tags || []).indexOf(f.tag) < 0) { return false; }
+      if (kw) {
+        var hay = [e.repo, e.path, e.summary, e.description, e.operationId, e.operationType, (e.tags || []).join(' ')].join(' ').toLowerCase();
+        if (hay.indexOf(kw) < 0) { return false; }
+      }
+      return true;
+    });
+    var countEl = $('asset-ep-count');
+    if (countEl) { countEl.textContent = '(' + rows.length + '/' + list.length + ')'; }
+    if (!rows.length) {
+      box.innerHTML = '<div class="muted" style="padding:12px">没有匹配的接口。</div>';
+      return;
+    }
+    var limit = 300;
+    var html = '<table><thead><tr><th>仓库</th><th>方法</th><th>路径</th><th>摘要</th><th>分组</th><th>操作</th><th>参数</th><th>废弃</th></tr></thead><tbody>';
+    rows.slice(0, limit).forEach(function (e) {
+      var badges = (e.tags || []).map(function (t) { return '<span class="chip">' + esc(t) + '</span>'; }).join(' ');
+      var op = e.operationType ? '<span class="chip chip-accent">' + esc(e.operationType) + '</span>' : '';
+      if (e.idempotent === true) { op += ' <span class="chip">幂等</span>'; }
+      html += '<tr><td>' + esc(e.repo) + '</td>';
+      html += '<td><span class="badge ' + esc(String(e.method || '').toLowerCase()) + '">' + esc(e.method) + '</span></td>';
+      html += '<td class="asset-path">' + esc(e.path) + '</td>';
+      html += '<td>' + esc(e.summary || '') + (e.description ? '<div class="asset-muted">' + esc(e.description) + '</div>' : '') + '</td>';
+      html += '<td><div class="asset-tag-list">' + badges + '</div></td>';
+      html += '<td>' + (op || '<span class="asset-muted">-</span>') + '</td>';
+      html += '<td>' + (e.parameterCount || 0) + (e.hasRequestBody ? ' +body' : '') + '</td>';
+      html += '<td>' + (e.deprecated ? '<span class="status-chip error">废弃</span>' : '') + '</td></tr>';
+    });
+    html += '</tbody></table>';
+    if (rows.length > limit) { html += '<div class="asset-muted" style="padding:8px">仅显示前 ' + limit + ' 条，共 ' + rows.length + ' 条；请用筛选缩小范围。</div>'; }
+    box.innerHTML = html;
+  }
+
+  function renderAssetModels() {
+    var box = $('asset-model-list');
+    if (!box || !state.asset) { return; }
+    var list = state.asset.models || [];
+    var kw = (state.assetModelKeyword || '').trim().toLowerCase();
+    var rows = list.filter(function (m) {
+      if (!kw) { return true; }
+      return [m.repo, m.code, m.name, m.module, m.description].join(' ').toLowerCase().indexOf(kw) >= 0;
+    });
+    var countEl = $('asset-model-count');
+    if (countEl) { countEl.textContent = '(' + rows.length + '/' + list.length + ')'; }
+    if (!rows.length) {
+      box.innerHTML = '<div class="muted">没有匹配的模型。</div>';
+      return;
+    }
+    var html = '';
+    rows.slice(0, 300).forEach(function (m) {
+      html += '<div class="asset-model-card"><div class="asset-model-head"><span class="model-name">' + esc(m.code) + '</span>';
+      if (m.name && m.name !== m.code) { html += '<span>' + esc(m.name) + '</span>'; }
+      html += '<span class="chip">' + esc(m.repo) + '</span>';
+      if (m.module) { html += '<span class="chip">module: ' + esc(m.module) + '</span>'; }
+      html += '<span class="asset-muted">' + (m.fieldCount || 0) + ' 字段</span>';
+      if ((m.sharedRepoCount || 0) > 1) {
+        html += '<span class="chip asset-shared" title="' + esc((m.sharedRepos || []).join('、')) + '">跨 ' + m.sharedRepoCount + ' 仓共享</span>';
+      }
+      html += '</div>';
+      if (m.description) { html += '<div class="muted small" style="margin-top:4px">' + esc(m.description) + '</div>'; }
+      var fields = m.fields || [];
+      if (fields.length) {
+        html += '<details class="collapsible asset-model-fields"><summary>字段（' + fields.length + '）</summary><div class="collapsible-body"><div class="asset-tag-list">';
+        fields.forEach(function (f) {
+          var label = (f.name ? f.name + ' · ' : '') + (f.fieldName || '');
+          var extra = (f.type ? ' : ' + f.type : '') + (f.refModel ? ' → ' + f.refModel : '') + (f.dictCode ? ' [dict:' + f.dictCode + ']' : '');
+          html += '<span class="chip">' + esc(label + extra) + '</span>';
+        });
+        html += '</div></div></details>';
+      }
+      html += '</div>';
+    });
+    if (rows.length > 300) { html += '<div class="asset-muted">仅显示前 300 个模型，共 ' + rows.length + ' 个；请用搜索缩小范围。</div>'; }
+    box.innerHTML = html;
+  }
+
   /* ---------- navigation / boot ---------- */
 
   function closeMobileSidebar() {
@@ -1082,6 +1351,8 @@
   function updateHomeActive() {
     var home = $('home-btn');
     if (home) { home.classList.toggle('active', state.view === 'overview'); }
+    var assetsBtn = $('assets-btn');
+    if (assetsBtn) { assetsBtn.classList.toggle('btn-primary', state.view === 'assets'); }
   }
 
   function setHash(target, push) {
@@ -1131,8 +1402,25 @@
     if (pushHash) { setHash('#models', true); }
   }
 
+  function showAssets(pushHash, force) {
+    state.view = 'assets';
+    state.activeKey = '';
+    closeMobileSidebar();
+    updateHomeActive();
+    renderNav();
+    $('models-panel').classList.add('hidden');
+    $('detail').classList.remove('hidden');
+    if (!state.asset || force) {
+      loadAssets(!!force);
+    } else {
+      renderAssets();
+    }
+    if (pushHash) { setHash('#assets', true); }
+  }
+
   function selectFromHash() {
     var h = location.hash || '';
+    if (h === '#assets') { showAssets(false, false); return; }
     if (h.indexOf('#op=') === 0) {
       var key = decodeURIComponent(h.slice(4));
       if (findOperation(key)) { selectOperation(key, false); return; }
@@ -1227,6 +1515,9 @@
     $('models-btn').addEventListener('click', function () {
       if (!state.spec) { return; }
       if (state.view === 'models') { showOverview(true); } else { showModels(true); }
+    });
+    $('assets-btn').addEventListener('click', function () {
+      if (state.view === 'assets') { showOverview(true); } else { showAssets(true, false); }
     });
     $('theme-btn').addEventListener('click', function () {
       document.body.classList.toggle('dark');

@@ -40,7 +40,8 @@
 | 注解体系扩展 | `z-meta-api` 的 `@BizMethod` / `@BizParam` / `@BizApi` / `@BizCause` | 方法（业务名/操作类型/幂等）、参数（必填/位置/引用模型/字典）、端点（摘要/标签/废弃）、因果链（因为/条件/导致/权重）—— 零依赖，宿主只引 `z-meta-api` 即可标注 |
 | 接口契约采集 | `ApiContractCollector`（扫 `@RestController`） | 路径与 HTTP 方法一律取自 Spring 映射注解，`@Biz*` 只补业务语义；产出 `BizApiDTO` 端点契约 |
 | 自研 OpenAPI 文档 | `MetaDocumentController` + `OpenApiDocumentGenerator` | `GET /api/meta/openapi.json`：OpenAPI 3.1 文档 + `components.schemas` 业务模型 + 参数 `x-refModel`/`x-dictCode` + 端点 `x-operation` + 顶层 `x-causes` |
-| 自研 OpenAPI 文档 UI | `MetaOpenApiUiController` + `META-INF/meta-openapi-ui/` 静态资源 | `GET /api/meta/openapi-ui/`：零第三方依赖的 Swagger UI 等价页面——按 Tag 分组/搜索/方法过滤、参数与请求体表单、Try it out 真实发包、cURL 生成、鉴权（Bearer/Basic/API Key）、Schema 模型展开、外部 spec URL 加载、深链、深浅色；`GET /config` 返回默认 spec 地址 |
+| 自研 OpenAPI 文档 UI | `MetaOpenApiUiController` + `META-INF/meta-openapi-ui/` 静态资源 | `GET /api/meta/openapi-ui/`：零第三方依赖的 Swagger UI 等价页面——按 Tag 分组/搜索/方法过滤、参数与请求体表单、Try it out 真实发包、cURL 生成、鉴权（Bearer/Basic/API Key）、Schema 模型展开、外部 spec URL 加载、深链、深浅色；`GET /config` 返回默认 spec 地址；顶栏「资产归纳」视图展示跨仓 API 资产总览 |
+| 跨仓 API 资产归纳 | `ApiAssetController` + `ApiAssetService` | 主动感知本进程、`z.meta.assets.repos` 显式仓库与 Z-Config 命名中心注册实例，抓取各仓 `/api/meta/openapi.json`（404 回退 `/v3/api-docs`、`/v2/api-docs`），归纳仓库摘要、接口清单、数据模型、标签分布与全局方法分布；结果带 TTL 缓存，支持强制刷新 |
 | 因果链导出 | `MetaDocumentController` | `GET /api/meta/causes`（因果边）、`GET /api/meta/methods`（方法元数据）—— 供认知板块摄取 |
 | 技术资源台账 | `ResourceController` + `ResourceCollector` + `ResourceProviderRegistry` | 各模块实现 `ResourceProvider`（在 `z-meta-api`）主动上报数据库/缓存/队列/模型服务/存储桶，z-meta 自动登记并落库 `z_resource`；`POST /api/meta/resource/collect` 触发采集，`GET /list` 查台账，`GET /providers` 查上报方花名册 |
 | 健康检查 | `HealthController`（bean 名 `metaHealthController`） | 固定返回 `z-meta is running` |
@@ -62,7 +63,7 @@ z-meta/
 ├── z-meta-api/            # 注解 API：@BizModel / @BizField / @BizMethod / @BizParam / @BizApi / @BizCause + ResourceProvider SPI，零实现零依赖（进 Central）
 ├── z-meta-openapi/        # 无 DB 纯能力：BizModelCollector / ApiContractCollector / OpenApiDocumentGenerator + 自研 OpenAPI 文档/UI + 自动装配（进 Central）
 ├── z-meta-core/           # 实体 + MyBatis Mapper + Service + 资源采集（依赖 z-meta-openapi，进 Central）
-├── z-meta-web/            # HTTP 层：7 个 Controller（DB 版）+ 自动装配 + 模块数据源（依赖 z-meta-openapi，已移除 knife4j，进 Central）
+├── z-meta-web/            # HTTP 层：8 个 Controller（DB 版）+ 自动装配 + 模块数据源（依赖 z-meta-openapi，已移除 knife4j，进 Central）
 ├── z-meta-starter/        # 瘦 Spring Boot Starter：仓库自述 + 自研 OpenAPI 文档/Try it out UI，无 DB/CTC/knife4j（进 Central）
 ├── z-meta-admin/          # 独立启动壳：不在 <modules>，不参与 reactor、不上 Central
 │   └── src/main/resources/static/   # 前端产物快照（git 实测 10 个文件）
@@ -167,6 +168,7 @@ exec 形式 ENTRYPOINT，不经过 shell，所以 `JAVA_OPTS`、`SPRING_PROFILES
 | `/api/private-config` | `PrivateConfigController` | `GET /list`、`GET /get`、`GET /get-by-key`、`POST`、`PUT`、`DELETE` |
 | `/api/meta` | `BizModelController` | `GET /models`、`GET /models/{code}`、`GET /models/module/{module}` |
 | `/api/meta/resource` | `ResourceController` | `POST /collect`、`GET /list`、`GET /providers` |
+| `/api/meta/assets` | `ApiAssetController` | `GET /overview`、`GET /repos`、`GET /endpoints`、`GET /models`、`POST /refresh` |
 | `/api/health` | `HealthController` | `GET` → `z-meta is running` |
 
 以下两只控制器已随纯能力下沉到 `z-meta-openapi`（由 `z-meta-openapi` 自动装配，被 `z-meta-starter` 与 `z-meta-web` 共用）：
