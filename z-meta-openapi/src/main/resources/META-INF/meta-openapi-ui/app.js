@@ -1,4 +1,4 @@
-/* z-meta 自研 OpenAPI 文档 UI 引擎 —— 零第三方依赖，能力对齐 Swagger UI。
+/* z-meta 自研 OpenAPI 文档 UI 引擎 —— 零第三方依赖，交互向 Knife4j 对齐。
  * 支持 OpenAPI 3.0 / 3.1 与 Swagger 2.0。 */
 (function () {
   'use strict';
@@ -8,10 +8,14 @@
     specUrl: '',
     operations: [],
     activeKey: '',
+    view: 'overview',
     filter: '',
     methodFilter: '',
+    collapsedTags: {},
+    modelsFilter: '',
     auth: loadAuth(),
-    modelsOpen: false
+    tryOpen: false,
+    lastResp: null
   };
 
   function $(id) { return document.getElementById(id); }
@@ -30,13 +34,43 @@
   function saveAuth() {
     try { localStorage.setItem('zmeta_openapi_auth', JSON.stringify(state.auth)); } catch (e) { /* ignore */ }
   }
+  var toastTimer = null;
+  function showToast(msg) {
+    var el = $('toast');
+    if (!el) { return; }
+    el.textContent = msg;
+    el.classList.remove('hidden');
+    if (toastTimer) { clearTimeout(toastTimer); }
+    toastTimer = setTimeout(function () { el.classList.add('hidden'); }, 1800);
+  }
+  function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { showToast('已复制'); }, function () { fallbackCopy(text); });
+    } else {
+      fallbackCopy(text);
+    }
+  }
+  function fallbackCopy(text) {
+    try {
+      var ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      showToast('已复制');
+    } catch (e) {
+      showToast('复制失败');
+    }
+  }
 
   /* ---------- spec loading / normalization ---------- */
 
   function defaultSpecUrl() {
     var qs = new URLSearchParams(location.search);
     if (qs.get('url')) { return qs.get('url'); }
-    // /api/meta/openapi-ui -> ../openapi.json
     return new URL('../openapi.json', location.href).toString();
   }
 
@@ -161,26 +195,30 @@
     return 'any';
   }
 
-  function sampleFromSchema(spec, schema, depth) {
+  function sampleFromSchema(spec, schema, depth, refSeen) {
     depth = depth || 0;
+    refSeen = refSeen || {};
     if (!schema || depth > 6) { return null; }
     if (schema.$ref) {
+      var refName = schema.$ref.split('/').pop();
+      if (refSeen[refName]) { return {}; }
       var target = resolveRef(spec, schema.$ref);
-      // 防止递归 $ref 无限展开
-      if (depth > 0 && target && target.properties && hasSelfRef(target)) { return {}; }
-      return sampleFromSchema(spec, target, depth + 1);
+      if (!target) { return {}; }
+      var nextSeen = Object.assign({}, refSeen);
+      nextSeen[refName] = true;
+      return sampleFromSchema(spec, target, depth + 1, nextSeen);
     }
     if (schema.example !== undefined) { return schema.example; }
     if (schema.examples && schema.examples.length) { return schema.examples[0]; }
     if (schema.default !== undefined) { return schema.default; }
     if (schema.enum && schema.enum.length) { return schema.enum[0]; }
     if (schema.type === 'array') {
-      return [sampleFromSchema(spec, schema.items || {}, depth + 1)];
+      return [sampleFromSchema(spec, schema.items || {}, depth + 1, refSeen)];
     }
     if (schema.properties) {
       var obj = {};
       Object.keys(schema.properties).forEach(function (k) {
-        obj[k] = sampleFromSchema(spec, schema.properties[k], depth + 1);
+        obj[k] = sampleFromSchema(spec, schema.properties[k], depth + 1, refSeen);
       });
       return obj;
     }
@@ -194,13 +232,6 @@
     return null;
   }
 
-  function hasSelfRef(schema) {
-    try {
-      var s = JSON.stringify(schema);
-      return s.indexOf('$ref') >= 0;
-    } catch (e) { return false; }
-  }
-
   function renderSchemaTree(spec, schema, depth, seen) {
     depth = depth || 0; seen = seen || {};
     if (!schema) { return '<span class="muted">any</span>'; }
@@ -211,8 +242,9 @@
       var label = '<span class="schema-name">' + esc(refName) + '</span>';
       if (seen[refName]) { return label; }
       if (!resolved) { return label; }
-      seen = Object.assign({}, seen); seen[refName] = true;
-      return label + renderSchemaTree(spec, resolved, depth, seen);
+      var nextSeen = Object.assign({}, seen);
+      nextSeen[refName] = true;
+      return label + renderSchemaTree(spec, resolved, depth, nextSeen);
     }
     var html = '';
     var base = '<span class="schema-type">' + esc(schemaType(spec, schema)) + '</span>';
@@ -241,6 +273,31 @@
       return base + ' [ ' + arr.map(function (s) { return renderSchemaTree(spec, s, depth + 1, seen); }).join(' | ') + ' ]';
     }
     return base;
+  }
+
+  function highlightJson(text) {
+    var pretty = text;
+    try { pretty = JSON.stringify(JSON.parse(text), null, 2); } catch (e) { return esc(text); }
+    var re = /("(?:\\u[a-fA-F0-9]{4}|\\[^u]|[^\\"])*"(?=\s*:)|"(?:\\u[a-fA-F0-9]{4}|\\[^u]|[^\\"])*"|\b(?:true|false|null)\b|-?\d+(?:\.\d+)?(?:[eE][+\-]?\d+)?)/g;
+    var out = '';
+    var last = 0;
+    var m;
+    while ((m = re.exec(pretty)) !== null) {
+      out += esc(pretty.slice(last, m.index));
+      var token = m[0];
+      var cls = 'json-number';
+      if (token.charAt(0) === '"') {
+        cls = /^\s*:/.test(pretty.slice(re.lastIndex)) ? 'json-key' : 'json-string';
+      } else if (token === 'true' || token === 'false') {
+        cls = 'json-bool';
+      } else if (token === 'null') {
+        cls = 'json-null';
+      }
+      out += '<span class="' + cls + '">' + esc(token) + '</span>';
+      last = re.lastIndex;
+    }
+    out += esc(pretty.slice(last));
+    return out;
   }
 
   /* ---------- operations index ---------- */
@@ -280,34 +337,135 @@
     });
   }
 
+  function allTagNames() {
+    var map = {};
+    state.operations.forEach(function (o) {
+      o.tags.forEach(function (t) { map[t] = true; });
+    });
+    return Object.keys(map);
+  }
+
   function renderNav() {
     var ops = filteredOps();
     var groups = {};
+    var order = [];
     ops.forEach(function (o) {
       o.tags.forEach(function (t) {
-        if (!groups[t]) { groups[t] = []; }
+        if (!groups[t]) { groups[t] = []; order.push(t); }
         groups[t].push(o);
       });
     });
     var nav = $('nav');
-    if (!ops.length) { nav.innerHTML = '<div class="empty">无匹配接口</div>'; return; }
+    var total = state.operations.length;
+    var summary = $('nav-summary');
+    if (summary) { summary.textContent = '匹配 ' + ops.length + ' / ' + total + ' 个接口'; }
+    var mini = $('doc-count-mini');
+    if (mini) { mini.textContent = total ? String(total) : ''; }
+    var filtering = !!(state.filter.trim() || state.methodFilter);
+    var toggleAll = $('toggle-all');
+    if (toggleAll) {
+      var allCollapsed = order.length > 0 && order.every(function (t) { return state.collapsedTags[t]; });
+      toggleAll.textContent = allCollapsed ? '全部展开' : '全部收起';
+    }
+    if (!ops.length) {
+      nav.innerHTML = '<div class="nav-empty">无匹配接口</div>';
+      return;
+    }
     var html = '';
-    Object.keys(groups).forEach(function (tag) {
-      html += '<div class="tag-group">';
-      html += '<div class="tag-title" data-tag="' + esc(tag) + '"><span>' + esc(tag) + '</span><span class="muted small">' + groups[tag].length + '</span></div>';
+    order.forEach(function (tag) {
+      var collapsed = filtering ? false : !!state.collapsedTags[tag];
+      html += '<div class="tag-group' + (collapsed ? ' collapsed' : '') + '">';
+      html += '<div class="tag-title" data-tag="' + esc(tag) + '">' +
+        '<span class="tag-name">' + esc(tag) + '</span>' +
+        '<span class="tag-count"><span>' + groups[tag].length + '</span><span class="tag-chevron">▾</span></span></div>';
+      html += '<div class="tag-ops">';
       groups[tag].forEach(function (o) {
-        html += '<a class="op' + (state.activeKey === o.key ? ' active' : '') + '" data-key="' + esc(o.key) + '">' +
+        html += '<a class="op' + (state.view === 'op' && state.activeKey === o.key ? ' active' : '') + '" data-key="' + esc(o.key) + '">' +
           '<span class="badge ' + esc(o.method) + '">' + esc(o.method) + '</span>' +
-          '<span class="path' + (o.deprecated ? ' deprecated' : '') + '">' + esc(o.path) + '</span></a>';
+          '<span class="op-main"><span class="path' + (o.deprecated ? ' deprecated' : '') + '">' + esc(o.path) + '</span>' +
+          (o.summary ? '<span class="op-summary">' + esc(o.summary) + '</span>' : '') +
+          '</span></a>';
       });
-      html += '</div>';
+      html += '</div></div>';
     });
     nav.innerHTML = html;
+    nav.querySelectorAll('.tag-title').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var tag = el.getAttribute('data-tag');
+        if (filtering) { return; }
+        state.collapsedTags[tag] = !state.collapsedTags[tag];
+        renderNav();
+      });
+    });
     nav.querySelectorAll('.op').forEach(function (el) {
       el.addEventListener('click', function () {
         selectOperation(el.getAttribute('data-key'), true);
       });
     });
+    var active = nav.querySelector('.op.active');
+    if (active && active.scrollIntoView) { active.scrollIntoView({ block: 'nearest' }); }
+  }
+
+  /* ---------- overview ---------- */
+
+  function renderOverview() {
+    var spec = state.spec;
+    if (!spec) { return; }
+    var info = spec.info || {};
+    var schemas = Object.keys((spec.components && spec.components.schemas) || {});
+    var tags = allTagNames();
+    var methods = {};
+    state.operations.forEach(function (o) { methods[o.method] = (methods[o.method] || 0) + 1; });
+    var servers = spec.servers || [];
+    var html = '<div class="overview-card">';
+    html += '<div class="overview-head"><div>';
+    html += '<h1 class="overview-title">' + esc(info.title || 'API 文档') + '</h1>';
+    if (info.version) { html += '<div class="muted small" style="margin-top:6px">版本 ' + esc(info.version) + ' · ' + esc(spec.openapi) + '</div>'; }
+    html += '</div></div>';
+    if (info.description) { html += '<div class="overview-desc">' + esc(info.description) + '</div>'; }
+    html += '<div class="overview-stats">';
+    html += statCard(state.operations.length, '接口总数');
+    html += statCard(tags.length, '分组');
+    html += statCard(schemas.length, '数据模型');
+    html += statCard(Object.keys(methods).length, '请求方法');
+    html += '</div>';
+    if (servers.length) {
+      html += '<div class="overview-section"><div class="section-title">Servers</div><div class="kv-list">';
+      servers.forEach(function (s) {
+        html += '<div class="kv-key">' + esc(s.description || 'server') + '</div><div class="url-text">' + esc(s.url) + '</div>';
+      });
+      html += '</div></div>';
+    }
+    html += '<div class="overview-section"><div class="section-title">接口分组</div><div class="tag-cards">';
+    tags.forEach(function (t) {
+      var count = state.operations.filter(function (o) { return o.tags.indexOf(t) >= 0; }).length;
+      html += '<button class="tag-card" data-tag="' + esc(t) + '"><span>' + esc(t) + '</span><span class="count">' + count + '</span></button>';
+    });
+    if (!tags.length) { html += '<span class="muted">暂无接口</span>'; }
+    html += '</div></div>';
+    if (info.contact && (info.contact.name || info.contact.email || info.contact.url)) {
+      html += '<div class="overview-section"><div class="section-title">联系信息</div><div class="kv-list">';
+      if (info.contact.name) { html += '<div class="kv-key">名称</div><div>' + esc(info.contact.name) + '</div>'; }
+      if (info.contact.email) { html += '<div class="kv-key">邮箱</div><div>' + esc(info.contact.email) + '</div>'; }
+      if (info.contact.url) { html += '<div class="kv-key">地址</div><div>' + esc(info.contact.url) + '</div>'; }
+      html += '</div></div>';
+    }
+    html += '</div>';
+    $('detail').innerHTML = html;
+    $('detail').querySelectorAll('.tag-card').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var tag = el.getAttribute('data-tag');
+        state.filter = tag;
+        $('filter').value = tag;
+        renderNav();
+        var first = state.operations.filter(function (o) { return o.tags.indexOf(tag) >= 0; })[0];
+        if (first) { selectOperation(first.key, true); }
+      });
+    });
+  }
+
+  function statCard(value, label) {
+    return '<div class="stat-card"><div class="stat-value">' + esc(value) + '</div><div class="stat-label">' + esc(label) + '</div></div>';
   }
 
   /* ---------- auth ---------- */
@@ -357,10 +515,10 @@
     state.auth = next;
     saveAuth();
     closeModal();
+    showToast('认证信息已应用');
   }
 
   function applyAuthToRequest(headers, urlObj, opSecurity) {
-    // 先应用文档里声明的 securitySchemes（若有已填凭据）
     var schemes = securitySchemes();
     var required = opSecurity || (state.spec && state.spec.security) || [];
     var applied = false;
@@ -404,6 +562,45 @@
   function openModal() { renderAuth(); $('auth-modal').classList.remove('hidden'); }
   function closeModal() { $('auth-modal').classList.add('hidden'); }
 
+  /* ---------- models ---------- */
+
+  function renderModels() {
+    var panel = $('models-panel');
+    if (state.view !== 'models') {
+      panel.classList.add('hidden');
+      $('detail').classList.remove('hidden');
+      return;
+    }
+    $('detail').classList.add('hidden');
+    var schemas = (state.spec && state.spec.components && state.spec.components.schemas) || {};
+    var kw = state.modelsFilter.trim().toLowerCase();
+    var names = Object.keys(schemas).filter(function (n) {
+      if (!kw) { return true; }
+      return (n + ' ' + (schemas[n].description || '')).toLowerCase().indexOf(kw) >= 0;
+    });
+    var html = '<div class="panel-head"><div class="section-title" style="margin:0">Models (' + names.length + ')</div>' +
+      '<input id="models-filter" class="param-input" style="max-width:240px" placeholder="搜索模型" value="' + esc(state.modelsFilter) + '"/></div>';
+    if (!names.length) { html += '<div class="muted">没有匹配的模型。</div>'; }
+    names.forEach(function (name) {
+      var s = schemas[name] || {};
+      html += '<div class="model-card"><div class="model-name">' + esc(name) + '</div>';
+      if (s.description) { html += '<div class="muted small">' + esc(s.description) + '</div>'; }
+      if (s['x-module']) { html += '<div class="meta-row"><span class="chip">module: ' + esc(s['x-module']) + '</span></div>'; }
+      html += '<div style="margin-top:6px">' + renderSchemaTree(state.spec, s, 0, {}) + '</div></div>';
+    });
+    panel.innerHTML = html;
+    panel.classList.remove('hidden');
+    var filterEl = $('models-filter');
+    if (filterEl) {
+      filterEl.addEventListener('input', function (e) {
+        state.modelsFilter = e.target.value || '';
+        renderModels();
+        var again = $('models-filter');
+        if (again) { again.focus(); again.setSelectionRange(again.value.length, again.value.length); }
+      });
+    }
+  }
+
   /* ---------- operation detail ---------- */
 
   function findOperation(key) {
@@ -413,18 +610,102 @@
     return null;
   }
 
-  function mergedParameters(op) {
-    var params = (op.parameters || []).slice();
-    return params;
+  function defaultServer() {
+    var servers = state.spec && state.spec.servers ? state.spec.servers : [];
+    if (servers.length && servers[0].url) {
+      return substituteServerVars(servers[0].url, servers[0].variables || {});
+    }
+    return location.origin;
+  }
+
+  function substituteServerVars(url, vars) {
+    return String(url).replace(/\{([^}]+)\}/g, function (all, name) {
+      var v = vars[name];
+      return v && v.default !== undefined ? v.default : all;
+    });
+  }
+
+  var PARAM_GROUPS = [
+    ['path', 'Path 参数'],
+    ['query', 'Query 参数'],
+    ['header', 'Header 参数'],
+    ['cookie', 'Cookie 参数']
+  ];
+
+  function groupedParameters(op) {
+    var result = {};
+    (op.parameters || []).forEach(function (p) {
+      if (!p || !p.name) { return; }
+      var loc = p.in || 'query';
+      if (!result[loc]) { result[loc] = []; }
+      result[loc].push(p);
+    });
+    return result;
+  }
+
+  function paramInput(p, spec, schema) {
+    var placeholder = p.example !== undefined ? String(p.example)
+      : (schema.example !== undefined ? String(schema.example)
+        : (schema.default !== undefined ? String(schema.default) : ''));
+    var attrs = 'class="param-input param-value" data-in="' + esc(p.in) + '" data-name="' + esc(p.name) + '"';
+    if (schema.enum) {
+      return '<select ' + attrs + '><option value="">--</option>' +
+        schema.enum.map(function (v) { return '<option value="' + esc(v) + '">' + esc(v) + '</option>'; }).join('') + '</select>';
+    }
+    if (schema.type === 'boolean') {
+      return '<select ' + attrs + '><option value="">--</option><option value="true">true</option><option value="false">false</option></select>';
+    }
+    return '<input ' + attrs + ' value="' + esc(placeholder) + '" placeholder="' + esc(placeholder) + '"/>';
+  }
+
+  function renderResponses(op) {
+    var responses = op.responses || {};
+    var codes = Object.keys(responses);
+    if (!codes.length) { return '<div class="muted">文档未声明响应。</div>'; }
+    var html = '';
+    codes.forEach(function (code) {
+      var r = responses[code] || {};
+      var content = r.content || {};
+      var cts = Object.keys(content);
+      var schema = null;
+      var sample = null;
+      if (cts.length) {
+        var first = content[cts[0]] || {};
+        schema = first.schema || null;
+        if (first.example !== undefined) { sample = first.example; }
+        else if (schema) { sample = sampleFromSchema(state.spec, schema, 0, {}); }
+      } else if (r.schema) {
+        schema = r.schema;
+        sample = sampleFromSchema(state.spec, schema, 0, {});
+      }
+      html += '<div class="response-card"><div class="response-head">' +
+        '<span class="response-code">' + esc(code) + '</span>' +
+        '<span class="muted small">' + esc(r.description || '') + '</span>' +
+        cts.map(function (c) { return '<span class="chip">' + esc(c) + '</span>'; }).join('') +
+        '</div><div class="response-body">';
+      if (schema) {
+        html += '<details class="collapsible" open><summary>Schema</summary><div class="collapsible-body">' + renderSchemaTree(state.spec, schema, 0, {}) + '</div></details>';
+      }
+      if (sample !== null && sample !== undefined) {
+        html += '<details class="collapsible"><summary>Example</summary><div class="collapsible-body"><pre class="code">' + highlightJson(safeJson(sample)) + '</pre></div></details>';
+      }
+      if (!schema && !sample && r.description) { html += '<div class="muted small">' + esc(r.description) + '</div>'; }
+      html += '</div></div>';
+    });
+    return html;
   }
 
   function renderOperationDetail(item) {
     var spec = state.spec;
     var op = item.op;
+    var server = defaultServer();
+    var fullUrl = server.replace(/\/$/, '') + item.path;
     var html = '<div class="op-card">';
+    html += '<div class="breadcrumb"><a id="crumb-home">文档说明</a><span>/</span><span>' + esc(item.tags[0] || 'default') + '</span>' +
+      (item.summary ? '<span>/</span><span>' + esc(item.summary) + '</span>' : '') + '</div>';
     html += '<div class="op-head"><span class="badge ' + esc(item.method) + '">' + esc(item.method) + '</span>' +
       '<span class="op-path">' + esc(item.path) + '</span>' +
-      (op.deprecated ? '<span class="chip" style="color:#dc2626">deprecated</span>' : '') + '</div>';
+      (op.deprecated ? '<span class="chip chip-danger">deprecated</span>' : '') + '</div>';
     if (op.summary) { html += '<div class="op-summary">' + esc(op.summary) + '</div>'; }
     if (op.description) { html += '<div class="op-desc">' + esc(op.description) + '</div>'; }
     html += '<div class="meta-row">';
@@ -433,104 +714,134 @@
     if (op['x-operation']) { html += '<span class="chip">x-operation: ' + esc(op['x-operation']) + '</span>'; }
     if (op['x-idempotent'] !== undefined) { html += '<span class="chip">x-idempotent: ' + esc(op['x-idempotent']) + '</span>'; }
     html += '</div>';
+    html += '<div class="url-bar"><span class="url-method">' + esc(item.method.toUpperCase()) + '</span>' +
+      '<span class="url-text" id="op-url">' + esc(fullUrl) + '</span>' +
+      '<button class="btn btn-sm copy-btn" id="copy-url" type="button">复制 URL</button></div>';
 
-    // parameters
-    var params = mergedParameters(op);
-    if (params.length) {
-      html += '<div class="section-title">Parameters</div><table><thead><tr><th>Name</th><th>In</th><th>Type</th><th>Required</th><th>Description</th><th>Value</th></tr></thead><tbody>';
-      params.forEach(function (p, idx) {
+    // parameters grouped by location
+    var groups = groupedParameters(op);
+    var groupHtml = '';
+    PARAM_GROUPS.forEach(function (pair) {
+      var loc = pair[0];
+      var list = groups[loc];
+      if (!list || !list.length) { return; }
+      groupHtml += '<div class="sub-title">' + esc(pair[1]) + '</div>';
+      groupHtml += '<table><thead><tr><th>名称</th><th>类型</th><th>必填</th><th>说明</th><th style="width:34%">值 / 示例</th></tr></thead><tbody>';
+      list.forEach(function (p) {
         var schema = p.schema || {};
+        if (p.$ref) {
+          var resolved = resolveRef(spec, p.$ref);
+          if (resolved) { p = resolved; schema = p.schema || {}; }
+        }
         var extra = '';
         if (p['x-refModel']) { extra += ' <span class="chip chip-accent">refModel: ' + esc(p['x-refModel']) + '</span>'; }
         if (p['x-dictCode']) { extra += ' <span class="chip chip-accent">dict: ' + esc(p['x-dictCode']) + '</span>'; }
-        var placeholder = p.example !== undefined ? String(p.example) : (schema.example !== undefined ? String(schema.example) : '');
-        var input;
-        if (schema.enum) {
-          input = '<select class="param-input param-value" data-in="' + esc(p.in) + '" data-name="' + esc(p.name) + '"><option value="">--</option>' +
-            schema.enum.map(function (v) { return '<option value="' + esc(v) + '">' + esc(v) + '</option>'; }).join('') + '</select>';
-        } else if (schema.type === 'boolean') {
-          input = '<select class="param-input param-value" data-in="' + esc(p.in) + '" data-name="' + esc(p.name) + '"><option value="">--</option><option value="true">true</option><option value="false">false</option></select>';
-        } else {
-          input = '<input class="param-input param-value" data-in="' + esc(p.in) + '" data-name="' + esc(p.name) + '" value="' + esc(placeholder) + '"/>';
-        }
-        html += '<tr><td><b>' + esc(p.name) + '</b></td><td>' + esc(p.in) + '</td><td>' + esc(schemaType(spec, schema)) + '</td>' +
-          '<td>' + (p.required || p.in === 'path' ? '是' : '否') + '</td>' +
-          '<td>' + esc(p.description || '') + extra + '</td><td>' + input + '</td></tr>';
+        var required = p.required || loc === 'path';
+        groupHtml += '<tr><td><span class="param-name">' + esc(p.name) + '</span></td>' +
+          '<td><span class="param-type">' + esc(schemaType(spec, schema)) + '</span></td>' +
+          '<td>' + (required ? '<span class="required" style="margin-left:0">*</span>' : '否') + '</td>' +
+          '<td>' + esc(p.description || '') + extra + '</td>' +
+          '<td>' + paramInput({ name: p.name, in: loc, example: p.example }, spec, schema) + '</td></tr>';
       });
-      html += '</tbody></table>';
+      groupHtml += '</tbody></table>';
+    });
+    if (groupHtml) {
+      html += '<div class="section-title">请求参数</div>' + groupHtml;
     }
 
-    // requestBody
+    // request body
     if (op.requestBody) {
-      var content = op.requestBody.content || {};
+      var rb = op.requestBody;
+      if (rb.$ref) {
+        var resolvedRb = resolveRef(spec, rb.$ref);
+        if (resolvedRb) { rb = resolvedRb; }
+      }
+      var content = rb.content || {};
       var cts = Object.keys(content);
       var ct = cts[0] || 'application/json';
       var rbSchema = (content[ct] || {}).schema || {};
-      html += '<div class="section-title">Request Body' + (op.requestBody.required ? ' <span class="required">*</span>' : '') + '</div>';
-      if (op.requestBody.description) { html += '<div class="muted small">' + esc(op.requestBody.description) + '</div>'; }
+      html += '<div class="section-title">请求体' + (rb.required ? ' <span class="required">*</span>' : '') + '</div>';
+      if (rb.description) { html += '<div class="muted small">' + esc(rb.description) + '</div>'; }
       if (cts.length > 1) {
         html += '<select id="rb-content-type" class="param-input" style="max-width:280px;margin:6px 0">' +
           cts.map(function (c) { return '<option value="' + esc(c) + '">' + esc(c) + '</option>'; }).join('') + '</select>';
       } else {
-        html += '<div class="chip">' + esc(ct) + '</div>';
+        html += '<div class="meta-row"><span class="chip">' + esc(ct) + '</span></div>';
       }
-      html += '<div class="small muted" style="margin:6px 0">Schema: ' + renderSchemaTree(spec, rbSchema, 0, {}) + '</div>';
-      var sample = sampleFromSchema(spec, rbSchema, 0);
-      var sampleText = sample === null ? '' : safeJson(sample);
-      html += '<textarea id="rb-body" class="param-input" placeholder="请求体 JSON">' + esc(sampleText) + '</textarea>';
+      html += '<details class="collapsible" open><summary>Schema</summary><div class="collapsible-body">' + renderSchemaTree(spec, rbSchema, 0, {}) + '</div></details>';
+      var sample = sampleFromSchema(spec, rbSchema, 0, {});
+      var sampleText = sample === null || sample === undefined ? '' : safeJson(sample);
+      html += '<textarea id="rb-body" class="param-input" placeholder="请求体">' + esc(sampleText) + '</textarea>';
     }
 
-    // responses
-    var responses = op.responses || {};
-    html += '<div class="section-title">Responses</div><table><thead><tr><th>Code</th><th>Description</th><th>Schema</th></tr></thead><tbody>';
-    Object.keys(responses).forEach(function (code) {
-      var r = responses[code] || {};
-      var rSchema = '';
-      if (r.content) {
-        var rct = Object.keys(r.content)[0];
-        if (rct && r.content[rct].schema) { rSchema = renderSchemaTree(spec, r.content[rct].schema, 0, {}); }
-      } else if (r.schema) {
-        rSchema = renderSchemaTree(spec, r.schema, 0, {});
-      }
-      html += '<tr><td><b>' + esc(code) + '</b></td><td>' + esc(r.description || '') + '</td><td>' + rSchema + '</td></tr>';
-    });
-    html += '</tbody></table>';
+    html += '<div class="section-title">响应</div>' + renderResponses(op);
 
     // try it out
-    html += '<div class="try-bar"><button id="btn-try" class="btn btn-primary">Try it out</button>' +
-      '<button id="btn-curl" class="btn">生成 cURL</button>' +
-      '<button id="btn-clear" class="btn">清空</button></div>';
-    html += '<div id="try-params" class="hidden" style="margin:8px 0">' +
-      '<label class="small muted">Server</label>' +
-      '<input id="try-server" class="param-input" style="margin-top:4px" value="' + esc(defaultServer()) + '"/>' +
-      '<label class="small muted" style="display:block;margin-top:8px">附加 Header（每行 key: value，可留空）</label>' +
-      '<textarea id="try-headers" class="param-input" style="min-height:54px"></textarea></div>';
-    html += '<div id="try-result"></div>';
+    html += '<div class="try-bar">' +
+      '<button id="btn-try" class="btn btn-primary" type="button">Try it out</button>' +
+      '<button id="btn-curl" class="btn" type="button">生成 cURL</button>' +
+      '<button id="btn-clear" class="btn" type="button">清空</button></div>';
+    html += '<div id="try-params" class="try-panel' + (state.tryOpen ? '' : ' hidden') + '">';
+    html += '<div class="try-grid"><div><label class="try-field-label">Server</label>' +
+      '<input id="try-server" class="param-input" value="' + esc(server) + '"/></div>' +
+      '<div><label class="try-field-label">附加 Header（每行 key: value）</label>' +
+      '<textarea id="try-headers" class="param-input" style="min-height:54px" placeholder="X-Trace-Id: demo"></textarea></div></div>';
+    html += '<div class="try-bar"><button id="btn-execute" class="btn btn-primary" type="button">发送请求</button>' +
+      '<button id="btn-copy-curl" class="btn" type="button">复制 cURL</button></div>';
+    html += '</div>';
+    html += '<div id="try-result" class="try-panel hidden"></div>';
     html += '</div>';
 
     $('detail').innerHTML = html;
 
-    $('btn-try').addEventListener('click', function () { runTry(item); });
-    $('btn-curl').addEventListener('click', function () { showCurl(item); });
-    $('btn-clear').addEventListener('click', function () {
-      $('try-result').innerHTML = '';
-      var rb = $('rb-body'); if (rb) { rb.value = ''; }
-      document.querySelectorAll('.param-value').forEach(function (el) { el.value = ''; });
+    $('crumb-home').addEventListener('click', function () { showOverview(true); });
+    $('copy-url').addEventListener('click', function () { copyText(fullUrl); });
+    var ctSel = $('rb-content-type');
+    if (ctSel) {
+      ctSel.addEventListener('change', function () {
+        var s = ((content[ctSel.value] || {}).schema) || {};
+        var smp = sampleFromSchema(spec, s, 0, {});
+        var rbBody = $('rb-body');
+        if (rbBody) { rbBody.value = smp === null || smp === undefined ? '' : safeJson(smp); }
+      });
+    }
+    $('btn-try').addEventListener('click', function () {
+      state.tryOpen = !state.tryOpen;
+      $('try-params').classList.toggle('hidden', !state.tryOpen);
+      $('btn-try').textContent = state.tryOpen ? 'Close' : 'Try it out';
     });
-  }
-
-  function defaultServer() {
-    var servers = state.spec.servers || [];
-    if (servers.length && servers[0].url) { return servers[0].url; }
-    // 相对文档地址推导 origin
-    return location.origin;
+    $('btn-execute').addEventListener('click', function () {
+      state.tryOpen = true;
+      $('try-params').classList.remove('hidden');
+      $('btn-try').textContent = 'Close';
+      runTry(item);
+    });
+    $('btn-curl').addEventListener('click', function () { showCurl(item); });
+    $('btn-copy-curl').addEventListener('click', function () {
+      copyText(curlCommand(buildRequest(item)));
+    });
+    $('btn-clear').addEventListener('click', function () {
+      $('try-result').classList.add('hidden');
+      $('try-result').innerHTML = '';
+      var rbBody = $('rb-body');
+      if (rbBody) { rbBody.value = ''; }
+      document.querySelectorAll('.param-value').forEach(function (el) { el.value = ''; });
+      var eh = $('try-headers');
+      if (eh) { eh.value = ''; }
+      showToast('已清空');
+    });
+    if (state.tryOpen) { $('btn-try').textContent = 'Close'; }
   }
 
   function collectInputs(item) {
     var values = { path: {}, query: {}, header: {}, cookie: {} };
     document.querySelectorAll('.param-value').forEach(function (el) {
       var v = el.value;
-      if (v !== '') { values[el.getAttribute('data-in')][el.getAttribute('data-name')] = v; }
+      if (v !== '') {
+        var loc = el.getAttribute('data-in');
+        if (!values[loc]) { values[loc] = {}; }
+        values[loc][el.getAttribute('data-name')] = v;
+      }
     });
     var rb = $('rb-body');
     var body = rb ? rb.value : '';
@@ -541,8 +852,8 @@
     var eh = $('try-headers');
     if (eh && eh.value) {
       eh.value.split(/\r?\n/).forEach(function (line) {
-        var i = line.indexOf(':');
-        if (i > 0) { extraHeaders.push([line.slice(0, i).trim(), line.slice(i + 1).trim()]); }
+        var idx = line.indexOf(':');
+        if (idx > 0) { extraHeaders.push([line.slice(0, idx).trim(), line.slice(idx + 1).trim()]); }
       });
     }
     return { values: values, body: body, contentType: ct, extraHeaders: extraHeaders };
@@ -553,26 +864,22 @@
     server = server.replace(/\/$/, '');
     var path = item.path;
     var inputs = collectInputs(item);
-    Object.keys(inputs.values.path).forEach(function (k) {
+    Object.keys(inputs.values.path || {}).forEach(function (k) {
       path = path.replace(new RegExp('\\{' + k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\}', 'g'), encodeURIComponent(inputs.values.path[k]));
     });
     var urlStr = /^https?:\/\//i.test(server) ? server + path : server + path;
     var urlObj = new URL(urlStr, location.origin);
-    Object.keys(inputs.values.query).forEach(function (k) {
+    Object.keys(inputs.values.query || {}).forEach(function (k) {
       urlObj.searchParams.set(k, inputs.values.query[k]);
     });
     var headers = {};
-    Object.keys(inputs.values.header).forEach(function (k) { headers[k] = inputs.values.header[k]; });
+    Object.keys(inputs.values.header || {}).forEach(function (k) { headers[k] = inputs.values.header[k]; });
     inputs.extraHeaders.forEach(function (kv) { headers[kv[0]] = kv[1]; });
     var method = item.method.toUpperCase();
     var body = null;
     if (!['GET', 'HEAD'].includes(method) && inputs.body !== '') {
       body = inputs.body;
-      if (inputs.contentType.indexOf('json') >= 0) {
-        headers['Content-Type'] = headers['Content-Type'] || inputs.contentType;
-      } else {
-        headers['Content-Type'] = headers['Content-Type'] || inputs.contentType;
-      }
+      headers['Content-Type'] = headers['Content-Type'] || inputs.contentType;
     }
     applyAuthToRequest(headers, urlObj, item.op.security);
     return { url: urlObj.toString(), method: method, headers: headers, body: body, contentType: inputs.contentType };
@@ -589,15 +896,33 @@
     return parts.join(' \\\n  ');
   }
 
+  function showResultBox(html) {
+    var box = $('try-result');
+    box.innerHTML = html;
+    box.classList.remove('hidden');
+    box.querySelectorAll('.resp-tab').forEach(function (tab) {
+      tab.addEventListener('click', function () {
+        var target = tab.getAttribute('data-target');
+        box.querySelectorAll('.resp-tab').forEach(function (t) { t.classList.toggle('active', t === tab); });
+        box.querySelectorAll('.resp-pane').forEach(function (p) { p.classList.toggle('hidden', p.id !== target); });
+      });
+    });
+  }
+
   function showCurl(item) {
     var req = buildRequest(item);
-    $('try-result').innerHTML = '<div class="resp-box"><div class="resp-head"><b>cURL</b></div><pre class="code">' + esc(curlCommand(req)) + '</pre></div>';
+    var curl = curlCommand(req);
+    var html = '<div class="resp-box"><div class="resp-head"><b>cURL</b>' +
+      '<button class="btn btn-sm" id="copy-curl-inline" type="button">复制</button></div>' +
+      '<pre class="code">' + esc(curl) + '</pre></div>';
+    showResultBox(html);
+    var btn = $('copy-curl-inline');
+    if (btn) { btn.addEventListener('click', function () { copyText(curl); }); }
   }
 
   async function runTry(item) {
     var req = buildRequest(item);
-    var resultBox = $('try-result');
-    resultBox.innerHTML = '<div class="resp-box"><div class="resp-head"><b>发送中…</b></div></div>';
+    showResultBox('<div class="resp-box"><div class="resp-head"><b>发送中…</b><span class="chip">' + esc(req.method) + ' ' + esc(req.url) + '</span></div></div>');
     var started = performance.now();
     try {
       var fetchOpts = { method: req.method, headers: req.headers };
@@ -605,59 +930,84 @@
       var res = await fetch(req.url, fetchOpts);
       var ms = Math.round(performance.now() - started);
       var text = await res.text();
-      var pretty = text;
-      try { pretty = JSON.stringify(JSON.parse(text), null, 2); } catch (e) { /* not json */ }
       var respHeaders = [];
       res.headers.forEach(function (v, k) { respHeaders.push(k + ': ' + v); });
+      var curl = curlCommand(req);
       var html = '<div class="resp-box"><div class="resp-head">' +
         '<span class="badge ' + (res.ok ? 'post' : 'delete') + '">' + res.status + ' ' + esc(res.statusText) + '</span>' +
         '<span class="chip">耗时 ' + ms + ' ms</span>' +
-        '<span class="chip">' + esc(req.method) + ' ' + esc(req.url) + '</span></div>' +
-        '<div class="section-title" style="padding:8px 12px 0">Response Body</div>' +
-        '<pre class="code">' + esc(pretty) + '</pre>' +
-        '<div class="section-title" style="padding:8px 12px 0">Response Headers</div>' +
-        '<pre class="code">' + esc(respHeaders.join('\n')) + '</pre>' +
-        '<div class="section-title" style="padding:8px 12px 0">Request cURL</div>' +
-        '<pre class="code">' + esc(curlCommand(req)) + '</pre></div>';
-      resultBox.innerHTML = html;
+        '<span class="chip">' + esc(req.method) + ' ' + esc(req.url) + '</span></div>';
+      html += '<div class="resp-tabs">' +
+        '<button class="resp-tab active" data-target="resp-pane-body" type="button">Response Body</button>' +
+        '<button class="resp-tab" data-target="resp-pane-headers" type="button">Response Headers</button>' +
+        '<button class="resp-tab" data-target="resp-pane-curl" type="button">Request cURL</button></div>';
+      html += '<div id="resp-pane-body" class="resp-pane"><pre class="code">' + highlightJson(text) + '</pre></div>';
+      html += '<div id="resp-pane-headers" class="resp-pane hidden"><pre class="code">' + esc(respHeaders.join('\n')) + '</pre></div>';
+      html += '<div id="resp-pane-curl" class="resp-pane hidden"><pre class="code">' + esc(curl) + '</pre></div>';
+      html += '</div>';
+      showResultBox(html);
     } catch (e) {
-      resultBox.innerHTML = '<div class="resp-box"><div class="resp-head"><span class="badge delete">ERROR</span><span>' + esc(e.message || String(e)) + '</span></div>' +
-        '<pre class="code">' + esc('请求失败：可能是跨域(CORS)或网络不可达。\n' + curlCommand(req)) + '</pre></div>';
+      var failCurl = curlCommand(req);
+      showResultBox('<div class="resp-box"><div class="resp-head"><span class="badge delete">ERROR</span>' +
+        '<span>' + esc(e.message || String(e)) + '</span></div>' +
+        '<pre class="code">' + esc('请求失败：可能是跨域(CORS)或网络不可达。\n' + failCurl) + '</pre></div>');
     }
-  }
-
-  /* ---------- models ---------- */
-
-  function renderModels() {
-    var panel = $('models-panel');
-    if (!state.modelsOpen) { panel.classList.add('hidden'); return; }
-    var schemas = state.spec.components.schemas || {};
-    var names = Object.keys(schemas);
-    var html = '<div class="section-title" style="margin-top:0">Models (' + names.length + ')</div>';
-    if (!names.length) { html += '<div class="muted">文档没有 components.schemas。</div>'; }
-    names.forEach(function (name) {
-      var s = schemas[name] || {};
-      html += '<div class="model-card"><div class="model-name">' + esc(name) + '</div>';
-      if (s.description) { html += '<div class="muted small">' + esc(s.description) + '</div>'; }
-      if (s['x-module']) { html += '<div class="meta-row"><span class="chip">module: ' + esc(s['x-module']) + '</span></div>'; }
-      html += '<div>' + renderSchemaTree(state.spec, s, 0, {}) + '</div></div>';
-    });
-    panel.innerHTML = html;
-    panel.classList.remove('hidden');
   }
 
   /* ---------- navigation / boot ---------- */
 
+  function closeMobileSidebar() {
+    document.body.classList.remove('sidebar-open');
+  }
+
+  function updateHomeActive() {
+    var home = $('home-btn');
+    if (home) { home.classList.toggle('active', state.view === 'overview'); }
+  }
+
   function selectOperation(key, pushHash) {
-    state.activeKey = key;
     var item = findOperation(key);
     if (!item) { return; }
+    state.view = 'op';
+    state.activeKey = key;
+    state.tryOpen = false;
+    closeMobileSidebar();
+    updateHomeActive();
     renderNav();
     $('models-panel').classList.add('hidden');
+    $('detail').classList.remove('hidden');
     renderOperationDetail(item);
     if (pushHash) {
       var target = '#op=' + encodeURIComponent(key);
       if (location.hash !== target) { history.replaceState(null, '', target); }
+    }
+  }
+
+  function showOverview(pushHash) {
+    if (!state.spec) { return; }
+    state.view = 'overview';
+    state.activeKey = '';
+    closeMobileSidebar();
+    updateHomeActive();
+    renderNav();
+    renderModels();
+    $('models-panel').classList.add('hidden');
+    $('detail').classList.remove('hidden');
+    renderOverview();
+    if (pushHash) {
+      if (location.hash !== '#overview') { history.replaceState(null, '', '#overview'); }
+    }
+  }
+
+  function showModels(pushHash) {
+    if (!state.spec) { return; }
+    state.view = 'models';
+    closeMobileSidebar();
+    updateHomeActive();
+    renderNav();
+    renderModels();
+    if (pushHash) {
+      if (location.hash !== '#models') { history.replaceState(null, '', '#models'); }
     }
   }
 
@@ -667,30 +1017,36 @@
       var key = decodeURIComponent(h.slice(4));
       if (findOperation(key)) { selectOperation(key, false); return; }
     }
-    if (state.operations.length) { selectOperation(state.operations[0].key, false); }
+    if (h === '#models') { showModels(false); return; }
+    showOverview(false);
   }
 
   async function loadAndRender(url, keepHash) {
-    var status = $('detail');
-    status.innerHTML = '<div class="empty">加载文档中…</div>';
+    $('detail').classList.remove('hidden');
+    $('detail').innerHTML = '<div class="empty">加载文档中…</div>';
     try {
       var raw = await fetchSpec(url);
       state.spec = normalizeSpec(raw);
       state.specUrl = url;
       state.operations = buildOperations(state.spec);
       state.activeKey = '';
+      state.view = 'overview';
+      state.collapsedTags = {};
+      state.modelsFilter = '';
       document.title = (state.spec.info.title || 'API 文档') + ' - API Docs';
       $('doc-title').textContent = state.spec.info.title || 'API 文档';
       $('doc-version').textContent = (state.spec.info.version ? 'v' + state.spec.info.version : '') + ' · ' + state.spec.openapi;
       $('spec-url').value = url;
       renderNav();
       renderModels();
-      if (!keepHash) { location.hash = ''; }
+      if (!keepHash) { history.replaceState(null, '', location.pathname + location.search); }
       selectFromHash();
     } catch (e) {
       state.spec = null;
       state.operations = [];
       renderNav();
+      $('models-panel').classList.add('hidden');
+      $('detail').classList.remove('hidden');
       $('detail').innerHTML = '<div class="empty"><b>文档加载失败：</b>' + esc(e.message || String(e)) + '<br/><span class="small">可输入新的 spec URL 后点击「加载」。</span></div>';
     }
   }
@@ -717,6 +1073,28 @@
         renderNav();
       });
     });
+    $('home-btn').addEventListener('click', function () { showOverview(true); });
+    $('brand-home').addEventListener('click', function (e) {
+      e.preventDefault();
+      showOverview(true);
+    });
+    $('toggle-all').addEventListener('click', function () {
+      var ops = filteredOps();
+      var tags = {};
+      ops.forEach(function (o) { o.tags.forEach(function (t) { tags[t] = true; }); });
+      var names = Object.keys(tags);
+      var filtering = !!(state.filter.trim() || state.methodFilter);
+      if (filtering) { return; }
+      var allCollapsed = names.length > 0 && names.every(function (t) { return state.collapsedTags[t]; });
+      names.forEach(function (t) {
+        if (allCollapsed) { delete state.collapsedTags[t]; } else { state.collapsedTags[t] = true; }
+      });
+      renderNav();
+    });
+    $('menu-btn').addEventListener('click', function () {
+      document.body.classList.toggle('sidebar-open');
+    });
+    $('sidebar-mask').addEventListener('click', closeMobileSidebar);
     $('auth-btn').addEventListener('click', openModal);
     $('auth-close').addEventListener('click', closeModal);
     $('auth-save').addEventListener('click', applyAuthFromModal);
@@ -727,15 +1105,27 @@
       if (e.target === $('auth-modal')) { closeModal(); }
     });
     $('models-btn').addEventListener('click', function () {
-      state.modelsOpen = !state.modelsOpen;
-      renderModels();
+      if (!state.spec) { return; }
+      if (state.view === 'models') { showOverview(true); } else { showModels(true); }
     });
     $('theme-btn').addEventListener('click', function () {
       document.body.classList.toggle('dark');
       try { localStorage.setItem('zmeta_openapi_theme', document.body.classList.contains('dark') ? 'dark' : 'light'); } catch (e) { /* ignore */ }
     });
-    window.addEventListener('hashchange', function () {
-      if (location.hash.indexOf('#op=') === 0) { selectFromHash(); }
+    window.addEventListener('hashchange', function () { selectFromHash(); });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') {
+        if (!$('auth-modal').classList.contains('hidden')) { closeModal(); return; }
+        closeMobileSidebar();
+        return;
+      }
+      var tagName = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
+      var typing = tagName === 'INPUT' || tagName === 'TEXTAREA' || tagName === 'SELECT';
+      if ((e.key === '/' && !typing) || ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k')) {
+        e.preventDefault();
+        $('filter').focus();
+        $('filter').select();
+      }
     });
   }
 
@@ -745,7 +1135,6 @@
     } catch (e) { /* ignore */ }
     bindEvents();
     var url = defaultSpecUrl();
-    // 若未显式给出 spec URL，优先从后端引导配置取默认值
     if (!new URLSearchParams(location.search).get('url')) {
       try {
         var cfgUrl = new URL('config', location.href).toString();

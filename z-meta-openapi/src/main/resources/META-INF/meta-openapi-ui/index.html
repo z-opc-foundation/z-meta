@@ -8,31 +8,53 @@
 </head>
 <body>
   <header class="topbar">
-    <div class="brand">
-      <span class="brand-mark">API</span>
-      <div class="brand-text">
-        <div id="doc-title" class="doc-title">API 文档</div>
-        <div id="doc-version" class="doc-version"></div>
-      </div>
+    <div class="topbar-left">
+      <button id="menu-btn" class="icon-btn mobile-only" title="菜单" aria-label="菜单">☰</button>
+      <a id="brand-home" class="brand" href="#overview" title="文档说明">
+        <span class="brand-mark">API</span>
+        <div class="brand-text">
+          <div class="doc-title"><span id="doc-title">API 文档</span></div>
+          <div id="doc-version" class="doc-version"></div>
+        </div>
+      </a>
     </div>
     <div class="topbar-actions">
-      <input id="spec-url" class="spec-url" type="text" placeholder="OpenAPI spec URL" spellcheck="false"/>
-      <button id="load-spec" class="btn btn-primary">加载</button>
-      <button id="auth-btn" class="btn">Authorize</button>
-      <button id="models-btn" class="btn">Models</button>
-      <button id="theme-btn" class="btn btn-ghost" title="切换深浅色">◐</button>
+      <div class="spec-loader">
+        <input id="spec-url" class="spec-url" type="text" placeholder="OpenAPI spec URL" spellcheck="false"/>
+        <button id="load-spec" class="btn btn-primary">加载</button>
+      </div>
+      <button id="auth-btn" class="btn btn-icon" title="认证配置">Authorize</button>
+      <button id="models-btn" class="btn btn-icon" title="数据模型">Models</button>
+      <button id="theme-btn" class="icon-btn" title="切换深浅色" aria-label="切换深浅色">◐</button>
     </div>
   </header>
 
   <main class="layout">
-    <aside class="sidebar">
-      <input id="filter" class="filter" type="text" placeholder="搜索接口 / Tag / 路径"/>
-      <div class="method-filter" id="method-filter">
-        <button data-method="GET" class="mf mf-get">GET</button>
-        <button data-method="POST" class="mf mf-post">POST</button>
-        <button data-method="PUT" class="mf mf-put">PUT</button>
-        <button data-method="DELETE" class="mf mf-delete">DELETE</button>
-        <button data-method="PATCH" class="mf mf-patch">PATCH</button>
+    <div id="sidebar-mask" class="sidebar-mask"></div>
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-top">
+        <button id="home-btn" class="overview-link active" type="button">
+          <span class="overview-link-icon">i</span>
+          <span>文档说明</span>
+          <span id="doc-count-mini" class="overview-count"></span>
+        </button>
+        <div class="search-box">
+          <span class="search-icon">⌕</span>
+          <input id="filter" class="filter" type="text" autocomplete="off"
+                 placeholder="搜索接口 / Tag / 路径 ( / )"/>
+          <kbd class="search-kbd">/</kbd>
+        </div>
+        <div class="method-filter" id="method-filter" aria-label="按方法过滤">
+          <button data-method="GET" class="mf mf-get">GET</button>
+          <button data-method="POST" class="mf mf-post">POST</button>
+          <button data-method="PUT" class="mf mf-put">PUT</button>
+          <button data-method="DELETE" class="mf mf-delete">DELETE</button>
+          <button data-method="PATCH" class="mf mf-patch">PATCH</button>
+        </div>
+        <div class="sidebar-tools">
+          <span id="nav-summary" class="muted small"></span>
+          <button id="toggle-all" class="link-btn" type="button">全部收起</button>
+        </div>
       </div>
       <nav id="nav" class="nav"></nav>
     </aside>
@@ -40,7 +62,7 @@
     <section class="content">
       <div id="models-panel" class="panel hidden"></div>
       <div id="detail" class="detail">
-        <div class="empty">从左侧选择一个接口查看详情，或点击「Try it out」在线调试。</div>
+        <div class="empty">加载文档中…</div>
       </div>
     </section>
   </main>
@@ -49,7 +71,7 @@
     <div class="modal-box">
       <div class="modal-head">
         <b>Authorize</b>
-        <button id="auth-close" class="btn btn-ghost">✕</button>
+        <button id="auth-close" class="icon-btn" aria-label="关闭">✕</button>
       </div>
       <div id="auth-body" class="modal-body"></div>
       <div class="modal-foot">
@@ -59,6 +81,7 @@
     </div>
   </div>
 
+  <div id="toast" class="toast hidden"></div>
   <script src="app.js"></script>
 </body>
 </html>
