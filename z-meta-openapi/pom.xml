@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xmlns="http://maven.apache.org/POM/4.0.0"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+    <parent>
+        <groupId>io.github.yuku123</groupId>
+        <artifactId>z-meta</artifactId>
+        <version>1.0.2</version>
+    </parent>
+
+    <artifactId>z-meta-openapi</artifactId>
+
+    <name>z-meta :: openapi</name>
+    <description>
+        无 DB 的纯能力模块：@Biz* 注解采集器（BizModelCollector / ApiContractCollector）、
+        自研 OpenAPI 3.1 文档生成器（OpenApiDocumentGenerator）、文档与 Try it out UI
+        控制器及静态资源。不依赖数据源、MyBatis、CTC 或 knife4j/springdoc。
+    </description>
+
+    <properties>
+        <maven.compiler.source>17</maven.compiler.source>
+        <maven.compiler.target>17</maven.compiler.target>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+    </properties>
+
+    <dependencies>
+        <!-- 注解本体：@BizModel/@BizField/@BizApi/@BizMethod/@BizParam/@BizCause。 -->
+        <dependency>
+            <groupId>io.github.yuku123</groupId>
+            <artifactId>z-meta-api</artifactId>
+        </dependency>
+
+        <!-- Result<T> 统一响应外壳（控制器返回值）。 -->
+        <dependency>
+            <groupId>io.github.yuku123</groupId>
+            <artifactId>z-util-core</artifactId>
+        </dependency>
+
+        <!-- Spring MVC + Jackson + 自动装配能力；不引任何持久层/数据源依赖。 -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+</project>

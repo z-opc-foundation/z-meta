@@ -1,5 +1,6 @@
 package com.zifang.z.meta.web.api;
 
+import com.zifang.z.meta.openapi.web.MetaOpenApiUiController;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;

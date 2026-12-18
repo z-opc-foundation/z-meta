@@ -39,6 +39,13 @@
             <artifactId>z-util-core</artifactId>
         </dependency>
 
+        <!-- 无 DB 纯能力模块：@Biz* 采集器 + 自研 OpenAPI 3.1 文档 + Try it out UI。
+             不依赖 z-meta-core/z-meta-web、不引数据源/MyBatis/CTC/knife4j/springdoc。 -->
+        <dependency>
+            <groupId>io.github.yuku123</groupId>
+            <artifactId>z-meta-openapi</artifactId>
+        </dependency>
+
         <!-- 自动装配: @AutoConfiguration + AutoConfiguration.imports (Boot 2.7/3.x 通用写法)。 -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

@@ -7,7 +7,6 @@ import com.zifang.z.meta.api.annotation.BizParam;
 import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.context.annotation.ClassPathScanningCandidateComponentProvider;
 import org.springframework.core.type.filter.AnnotationTypeFilter;
-import org.springframework.stereotype.Component;
 import org.springframework.stereotype.Controller;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -36,7 +35,6 @@ import java.util.concurrent.ConcurrentHashMap;
  * @author zifang
  * @since 1.1.0
  */
-@Component
 public class ApiContractCollector {
 
     private final Map<String, BizApiDTO> endpoints = new ConcurrentHashMap<>();

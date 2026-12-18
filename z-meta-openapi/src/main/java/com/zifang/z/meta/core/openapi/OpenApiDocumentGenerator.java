@@ -6,7 +6,6 @@ import com.zifang.z.meta.core.collector.BizCauseDTO;
 import com.zifang.z.meta.core.collector.BizMethodDTO;
 import com.zifang.z.meta.core.collector.BizModelCollector;
 import com.zifang.z.meta.core.collector.BizParamDTO;
-import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -30,7 +29,6 @@ import java.util.Map;
  * @author zifang
  * @since 1.1.0
  */
-@Component
 public class OpenApiDocumentGenerator {
 
     private final BizModelCollector modelCollector;

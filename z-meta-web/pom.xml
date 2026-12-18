@@ -39,18 +39,21 @@
         <dependency>
             <groupId>io.github.yuku123</groupId>
             <artifactId>z-boot-web-starter</artifactId>
+            <!-- z-boot-web-starter 传递引入 knife4j/springdoc；z-meta-web 已改由自研 OpenAPI
+                 提供文档与 UI，这里显式排除，确保 web 依赖树不再含 knife4j / springdoc。 -->
+            <exclusions>
+                <exclusion>
+                    <groupId>com.github.xiaoymin</groupId>
+                    <artifactId>knife4j-openapi3-jakarta-spring-boot-starter</artifactId>
+                </exclusion>
+            </exclusions>
         </dependency>
         <dependency>
             <groupId>io.github.yuku123</groupId>
             <artifactId>z-boot-datasource-starter</artifactId>
         </dependency>
-        <!-- 2026-09-29 迁移：这里原先写死 <version>4.1.0</version>。模块 pom 里的字面 version 顶过
-             所有 DM（README「消费模型」trap 3），删掉改由父链下发——地板发布件的面值实测同为 4.1.0，
-             两侧 tree 逐字同值，这一刀不改版本。 -->
-        <dependency>
-            <groupId>com.github.xiaoymin</groupId>
-            <artifactId>knife4j-openapi3-jakarta-spring-boot-starter</artifactId>
-        </dependency>
+        <!-- knife4j 依赖已移除：文档改由自研 OpenAPI（z-meta-openapi 自动装配）提供，
+             /api/meta/openapi.json + /api/meta/openapi-ui/**，不再依赖 knife4j/springdoc。 -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>

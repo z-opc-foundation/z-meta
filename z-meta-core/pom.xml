@@ -25,6 +25,12 @@
             <groupId>io.github.yuku123</groupId>
             <artifactId>z-meta-api</artifactId>
         </dependency>
+        <!-- 采集器 / 自研 OpenAPI 文档生成器已下沉到无 DB 的 z-meta-openapi；
+             core 保留实体/Mapper/Service/资源台账，并依赖本件保持既有能力与测试兼容。 -->
+        <dependency>
+            <groupId>io.github.yuku123</groupId>
+            <artifactId>z-meta-openapi</artifactId>
+        </dependency>
         <!-- 资源台账的 attributes 落库要求真 JSON（见 ResourceCollector#toAttributesJson）：
              Java 的 {k=v} 伪格式遇到含 , 或 = 的值就没法无歧义解析。 -->
         <dependency>

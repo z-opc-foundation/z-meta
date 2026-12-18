@@ -45,7 +45,7 @@
 | 技术资源台账 | `ResourceController` + `ResourceCollector` + `ResourceProviderRegistry` | 各模块实现 `ResourceProvider`（在 `z-meta-api`）主动上报数据库/缓存/队列/模型服务/存储桶，z-meta 自动登记并落库 `z_resource`；`POST /api/meta/resource/collect` 触发采集，`GET /list` 查台账，`GET /providers` 查上报方花名册 |
 | 健康检查 | `HealthController`（bean 名 `metaHealthController`） | 固定返回 `z-meta is running` |
 | 模块数据源装配 | `MetaModuleDataSource`（继承 `z-boot-datasource-starter` 的 `ModuleDataSourceTemplate`） | `dataSourceMeta` + `sqlSessionFactoryMeta`，`@MapperScan("com.zifang.z.meta.core.domain.mapper")` |
-| 自动装配 | `ZMetaAutoConfiguration`（`@ComponentScan("com.zifang.z.meta")`） | 经 `z-meta-web/src/main/resources/META-INF/spring.factories` 生效 |
+| 自动装配 | `ZMetaOpenApiAutoConfiguration`（z-meta-openapi）+ `ZMetaAutoConfiguration`（z-meta-web） | 纯能力经 `AutoConfiguration.imports` 自动装配；web 只扫 `web` + `core.domain.service` + `core.resource`，不重复扫 openapi |
 
 > `00-overview.md` 里的"数据标准 / 数据血缘 / 数据质量"是**愿景**，代码里没有对应实现，README 不把它当功能宣称。
 
@@ -60,16 +60,17 @@ z-meta/
 ├── LICENSE                # MIT，Copyright (c) 2026 z-opc-foundation
 ├── README.md              # 本文档
 ├── z-meta-api/            # 注解 API：@BizModel / @BizField / @BizMethod / @BizParam / @BizApi / @BizCause + ResourceProvider SPI，零实现零依赖（进 Central）
-├── z-meta-core/           # 实体 + MyBatis Mapper + Service + BizModelCollector + ApiContractCollector + OpenApiDocumentGenerator + 资源采集（进 Central）
-├── z-meta-web/            # HTTP 层：9 个 Controller + 自动装配 + 模块数据源（进 Central）
-├── z-meta-starter/        # Spring Boot Starter 封装：自动装配 + 仓库信息端点（进 Central）
+├── z-meta-openapi/        # 无 DB 纯能力：BizModelCollector / ApiContractCollector / OpenApiDocumentGenerator + 自研 OpenAPI 文档/UI + 自动装配（进 Central）
+├── z-meta-core/           # 实体 + MyBatis Mapper + Service + 资源采集（依赖 z-meta-openapi，进 Central）
+├── z-meta-web/            # HTTP 层：7 个 Controller（DB 版）+ 自动装配 + 模块数据源（依赖 z-meta-openapi，已移除 knife4j，进 Central）
+├── z-meta-starter/        # 瘦 Spring Boot Starter：仓库自述 + 自研 OpenAPI 文档/Try it out UI，无 DB/CTC/knife4j（进 Central）
 ├── z-meta-admin/          # 独立启动壳：不在 <modules>，不参与 reactor、不上 Central
 │   └── src/main/resources/static/   # 前端产物快照（git 实测 10 个文件）
 ├── _frontend/             # Vite + React 19 + antd 6 独立 npm 工程（同样不在 <modules>）
 └── _doc/                  # 文档，见文末「文档目录」
 ```
 
-根 POM `<modules>` 实测只有四条：`z-meta-api`、`z-meta-core`、`z-meta-web`、`z-meta-starter`。
+根 POM `<modules>` 实测只有五条：`z-meta-api`、`z-meta-openapi`、`z-meta-core`、`z-meta-web`、`z-meta-starter`。
 `z-meta-admin` 与 `_frontend` 都被注释掉留在仓里：admin 的 controllers + AutoConfiguration 已整体搬到
 `z-meta-web`，留源码目录仅作 standalone 参考，免得它的 `application.yml` 污染宿主；`_frontend` 不参与
 Maven 发布，否则构建会去 nodejs.org 下 node（它的 dist 由 `_frontend/pom.xml` 的 resources-plugin
@@ -90,7 +91,7 @@ Maven 发布，否则构建会去 nodejs.org 下 node（它的 dist 由 `_fronte
 | 数据库驱动 | `com.mysql:mysql-connector-j:8.0.33`（本仓按坐标显式钉，并整条抄回 Boot 的 `protobuf-java` exclusion，防被地板抬到 8.4.0） |
 | 其它显式钉版 | `org.yaml:snakeyaml:2.0`（地板不供这一条，不钉会静默落回 Boot 的 1.30） |
 | 组织内依赖 | `io.github.yuku123`: `z-boot-datasource-starter` / `z-boot-web-starter`（`${z-boot.version}`=1.1.0）、`z-util-core`（版本走 `z-boot-parent` 的兄弟仓权威表）、`z-meta-api` / `z-meta-core` |
-| 返回体 / 文档 | `com.zifang.util.core.meta.Result`（z-util）· Knife4j `knife4j-openapi3-spring-boot-starter:4.1.0`（父链下发） |
+| 返回体 / 文档 | `com.zifang.util.core.meta.Result`（z-util）· 自研 OpenAPI 3.1 文档 + Try it out UI（`z-meta-openapi`，不依赖 knife4j/springdoc） |
 | 独立启动壳 | `spring-boot-starter-web` + `spring-boot-starter-log4j2`（admin 排除默认 Logback） |
 | 前端 | React 19 + antd 6 + react-router-dom 7 + axios，Vite 6 构建，npm 工程（`_frontend/`，非 Maven reactor） |
 | 构建 / 发布 | Maven（`central` profile：central-publishing-maven-plugin 0.7.0 + source 3.3.0 + javadoc 3.11.2 + gpg 3.2.7）· Docker |
@@ -165,16 +166,18 @@ exec 形式 ENTRYPOINT，不经过 shell，所以 `JAVA_OPTS`、`SPRING_PROFILES
 | `/api/interface` | `ApiController` | `GET /list`、`GET /get`、`GET /app/list`、`POST`、`PUT`、`DELETE` |
 | `/api/private-config` | `PrivateConfigController` | `GET /list`、`GET /get`、`GET /get-by-key`、`POST`、`PUT`、`DELETE` |
 | `/api/meta` | `BizModelController` | `GET /models`、`GET /models/{code}`、`GET /models/module/{module}` |
-| `/api/meta` | `MetaDocumentController` | `GET /openapi.json`、`GET /causes`、`GET /methods` |
-| `/api/meta/openapi-ui` | `MetaOpenApiUiController` | `GET`、`GET /app.js`、`GET /app.css`、`GET /config` |
 | `/api/meta/resource` | `ResourceController` | `POST /collect`、`GET /list`、`GET /providers` |
 | `/api/health` | `HealthController` | `GET` → `z-meta is running` |
 
+以下两只控制器已随纯能力下沉到 `z-meta-openapi`（由 `z-meta-openapi` 自动装配，被 `z-meta-starter` 与 `z-meta-web` 共用）：
+
+- `/api/meta` — `MetaDocumentController`（`z-meta-openapi`）：`GET /openapi.json`、`GET /causes`、`GET /methods`
+- `/api/meta/openapi-ui` — `MetaOpenApiUiController`（`z-meta-openapi`）：`GET`、`GET /app.js`、`GET /app.css`、`GET /config`
+
 接口文档有两份，用途不同：
 
-- **knife4j**（`z-meta-web` / `z-meta-admin` 均引该 starter，版本 4.1.0 由父链下发）：
-  服务带 `/meta` 前缀启动后访问 `http://localhost:<port>/meta/doc.html`。
-  本仓不产出 `swagger-ui.html`，历史 README 里那条地址已删。
+- **knife4j 已从 `z-meta-web` 移除**：`z-meta-web` 与纯 `z-meta-starter` 均改用下面的自研 OpenAPI 文档与 Try it out UI；
+  历史 standalone `z-meta-admin` 壳不在 reactor，仍保留旧依赖仅作参考。
 - **自研 OpenAPI**（`GET /api/meta/openapi.json`）：路径与 HTTP 方法取自 Spring 映射注解，
   业务语义取自 `@Biz*` 注解——比 Swagger 多出 `components.schemas`（业务模型）、
   参数的 `x-refModel` / `x-dictCode`、端点的 `x-operation`、以及 Swagger 没有的顶层 `x-causes`（因果链）。

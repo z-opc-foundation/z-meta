@@ -1,4 +1,4 @@
-package com.zifang.z.meta.web.api;
+package com.zifang.z.meta.openapi.web;
 
 import com.zifang.util.core.meta.Result;
 import com.zifang.z.meta.api.annotation.BizApi;
