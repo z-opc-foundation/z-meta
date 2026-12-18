@@ -1127,29 +1127,31 @@ public class ApiAssetService {
     }
 
     private String snapshotSignature(Snapshot s) {
-        StringBuilder sb = new StringBuilder();
+        List<String> lines = new ArrayList<>();
         if (s.overview != null && s.overview.getRepos() != null) {
             for (ApiAssetModels.RepoAsset r : s.overview.getRepos()) {
-                sb.append("R|").append(r.getName()).append('|').append(r.getStatus()).append('|')
-                        .append(nullToEmpty(r.getVersion())).append('|').append(nullToEmpty(r.getGitCommit()))
-                        .append('|').append(r.getEndpointCount()).append('|').append(r.getModelCount())
-                        .append('|').append(r.getCauseCount()).append('|').append(r.getBizMethodCount()).append('\n');
+                lines.add("R|" + r.getName() + '|' + r.getStatus() + '|'
+                        + nullToEmpty(r.getVersion()) + '|' + nullToEmpty(r.getGitCommit())
+                        + '|' + r.getEndpointCount() + '|' + r.getModelCount()
+                        + '|' + r.getCauseCount() + '|' + r.getBizMethodCount());
             }
         }
         for (ApiAssetModels.EndpointAsset e : s.endpoints) {
-            sb.append("E|").append(endpointKey(e)).append('|').append(endpointFingerprint(e)).append('\n');
+            lines.add("E|" + endpointKey(e) + '|' + endpointFingerprint(e));
         }
         for (ApiAssetModels.ModelAsset m : s.models) {
-            sb.append("M|").append(modelKey(m)).append('|').append(modelFingerprint(m)).append('\n');
+            lines.add("M|" + modelKey(m) + '|' + modelFingerprint(m));
         }
+        Collections.sort(lines);
+        String content = String.join("\n", lines);
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
-            byte[] digest = md.digest(sb.toString().getBytes(StandardCharsets.UTF_8));
+            byte[] digest = md.digest(content.getBytes(StandardCharsets.UTF_8));
             StringBuilder hex = new StringBuilder();
             for (byte b : digest) hex.append(String.format("%02x", b));
             return hex.toString();
         } catch (Exception e) {
-            return sb.toString().hashCode() + "";
+            return content.hashCode() + "";
         }
     }
 

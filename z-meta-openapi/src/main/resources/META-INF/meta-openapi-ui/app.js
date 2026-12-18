@@ -1091,6 +1091,23 @@
     return new URL('../assets/', location.href).toString();
   }
 
+  function camelizeKey(k) {
+    return k.replace(/_([a-z0-9])/g, function (_, c) { return c.toUpperCase(); });
+  }
+
+  function camelizeDeep(v) {
+    if (Array.isArray(v)) { return v.map(camelizeDeep); }
+    if (v && typeof v === 'object') {
+      var out = {};
+      Object.keys(v).forEach(function (k) {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype') { return; }
+        out[camelizeKey(k)] = camelizeDeep(v[k]);
+      });
+      return out;
+    }
+    return v;
+  }
+
   async function fetchAsset(path, options) {
     var opts = options || {};
     var headers = opts.headers || {};
@@ -1105,11 +1122,13 @@
       if (res.status === 401) { msg = '未登录或登录已过期（HTTP 401），请先登录后重试'; }
       throw new Error(msg);
     }
+    var data = json;
     if (json && typeof json === 'object' && Object.prototype.hasOwnProperty.call(json, 'success')) {
       if (!json.success) { throw new Error(json.message || json.msg || '资产接口返回失败'); }
-      return json.data;
+      data = json.data;
     }
-    return json;
+    if (typeof path === 'string' && path.indexOf('export') === 0) { return data; }
+    return camelizeDeep(data);
   }
 
   async function loadAssets(force) {
