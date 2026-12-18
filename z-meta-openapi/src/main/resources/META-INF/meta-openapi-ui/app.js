@@ -248,12 +248,16 @@
     }
     var html = '';
     var base = '<span class="schema-type">' + esc(schemaType(spec, schema)) + '</span>';
+    if (schema.nullable) { base += ' <span class="chip">nullable</span>'; }
+    if (schema.readOnly) { base += ' <span class="chip">readOnly</span>'; }
+    if (schema.writeOnly) { base += ' <span class="chip">writeOnly</span>'; }
     if (schema.description) { html += '<span class="muted small"> — ' + esc(schema.description) + '</span>'; }
     if (schema.enum) { html += ' <span class="chip">enum: ' + esc(schema.enum.join(' | ')) + '</span>'; }
-    if (schema.properties) {
+    if (schema.default !== undefined) { html += ' <span class="chip">default: ' + esc(typeof schema.default === 'object' ? JSON.stringify(schema.default) : schema.default) + '</span>'; }
+    if (schema.properties || (schema.additionalProperties && typeof schema.additionalProperties === 'object')) {
       var required = schema.required || [];
       html += '<div class="schema-tree">';
-      Object.keys(schema.properties).forEach(function (k) {
+      Object.keys(schema.properties || {}).forEach(function (k) {
         var prop = schema.properties[k];
         html += '<div class="schema-prop"><span class="schema-name">' + esc(k) + '</span>';
         if (required.indexOf(k) >= 0) { html += '<span class="required">*</span>'; }
@@ -262,6 +266,10 @@
         if (prop && prop['x-dictCode']) { html += ' <span class="chip chip-accent">dict: ' + esc(prop['x-dictCode']) + '</span>'; }
         html += '</div>';
       });
+      if (schema.additionalProperties && typeof schema.additionalProperties === 'object') {
+        html += '<div class="schema-prop"><span class="schema-name">[key]</span> ' +
+          renderSchemaTree(spec, schema.additionalProperties, depth + 1, seen) + '</div>';
+      }
       html += '</div>';
       return base + html;
     }
@@ -318,6 +326,7 @@
           method: m,
           path: path,
           op: op,
+          pathItem: item,
           tags: tags,
           id: id,
           summary: op.summary || '',
@@ -436,19 +445,44 @@
       });
       html += '</div></div>';
     }
+    var tagDefs = {};
+    (spec.tags || []).forEach(function (t) {
+      if (t && t.name) { tagDefs[t.name] = t; }
+    });
     html += '<div class="overview-section"><div class="section-title">接口分组</div><div class="tag-cards">';
     tags.forEach(function (t) {
       var count = state.operations.filter(function (o) { return o.tags.indexOf(t) >= 0; }).length;
-      html += '<button class="tag-card" data-tag="' + esc(t) + '"><span>' + esc(t) + '</span><span class="count">' + count + '</span></button>';
+      var desc = tagDefs[t] && tagDefs[t].description ? ' title="' + esc(tagDefs[t].description) + '"' : '';
+      html += '<button class="tag-card" data-tag="' + esc(t) + '"' + desc + '><span>' + esc(t) + '</span><span class="count">' + count + '</span></button>';
     });
     if (!tags.length) { html += '<span class="muted">暂无接口</span>'; }
     html += '</div></div>';
-    if (info.contact && (info.contact.name || info.contact.email || info.contact.url)) {
-      html += '<div class="overview-section"><div class="section-title">联系信息</div><div class="kv-list">';
-      if (info.contact.name) { html += '<div class="kv-key">名称</div><div>' + esc(info.contact.name) + '</div>'; }
-      if (info.contact.email) { html += '<div class="kv-key">邮箱</div><div>' + esc(info.contact.email) + '</div>'; }
-      if (info.contact.url) { html += '<div class="kv-key">地址</div><div>' + esc(info.contact.url) + '</div>'; }
+    var describedTags = tags.filter(function (t) { return tagDefs[t] && tagDefs[t].description; });
+    if (describedTags.length) {
+      html += '<div class="overview-section"><div class="section-title">分组说明</div><div class="kv-list">';
+      describedTags.forEach(function (t) {
+        html += '<div class="kv-key">' + esc(t) + '</div><div>' + esc(tagDefs[t].description) + '</div>';
+      });
       html += '</div></div>';
+    }
+    var contactHtml = '';
+    if (info.contact && (info.contact.name || info.contact.email || info.contact.url)) {
+      contactHtml += '<div class="kv-key">名称</div><div>' + esc(info.contact.name || '') + '</div>';
+      if (info.contact.email) { contactHtml += '<div class="kv-key">邮箱</div><div>' + esc(info.contact.email) + '</div>'; }
+      if (info.contact.url) { contactHtml += '<div class="kv-key">地址</div><div>' + esc(info.contact.url) + '</div>'; }
+    }
+    if (contactHtml) {
+      html += '<div class="overview-section"><div class="section-title">联系信息</div><div class="kv-list">' + contactHtml + '</div></div>';
+    }
+    var license = info.license || {};
+    var docKv = '';
+    if (info.termsOfService) { docKv += '<div class="kv-key">服务条款</div><div>' + esc(info.termsOfService) + '</div>'; }
+    if (license.name) { docKv += '<div class="kv-key">许可证</div><div>' + esc(license.name) + (license.url ? ' (' + esc(license.url) + ')' : '') + '</div>'; }
+    if (spec.externalDocs && spec.externalDocs.url) {
+      docKv += '<div class="kv-key">外部文档</div><div><a href="' + esc(spec.externalDocs.url) + '" target="_blank" rel="noopener">' + esc(spec.externalDocs.description || spec.externalDocs.url) + '</a></div>';
+    }
+    if (docKv) {
+      html += '<div class="overview-section"><div class="section-title">文档信息</div><div class="kv-list">' + docKv + '</div></div>';
     }
     html += '</div>';
     $('detail').innerHTML = html;
@@ -632,15 +666,48 @@
     ['cookie', 'Cookie 参数']
   ];
 
-  function groupedParameters(op) {
-    var result = {};
-    (op.parameters || []).forEach(function (p) {
+  function groupedParameters(item) {
+    var spec = state.spec;
+    var merged = [];
+    var index = {};
+    function add(p) {
+      if (!p) { return; }
+      if (p.$ref) {
+        var resolved = resolveRef(spec, p.$ref);
+        if (resolved) { p = resolved; }
+      }
       if (!p || !p.name) { return; }
+      var id = (p.in || 'query') + ':' + p.name;
+      if (index[id] !== undefined) {
+        merged[index[id]] = p;
+      } else {
+        index[id] = merged.length;
+        merged.push(p);
+      }
+    }
+    var itemParams = (item.pathItem && item.pathItem.parameters) || [];
+    itemParams.forEach(add);
+    ((item.op && item.op.parameters) || []).forEach(add);
+    var result = {};
+    merged.forEach(function (p) {
       var loc = p.in || 'query';
       if (!result[loc]) { result[loc] = []; }
       result[loc].push(p);
     });
     return result;
+  }
+
+  function paramConstraints(schema) {
+    if (!schema) { return ''; }
+    var parts = [];
+    if (schema.default !== undefined) { parts.push('default: ' + schema.default); }
+    if (schema.minimum !== undefined) { parts.push('min: ' + schema.minimum); }
+    if (schema.maximum !== undefined) { parts.push('max: ' + schema.maximum); }
+    if (schema.minLength !== undefined) { parts.push('minLength: ' + schema.minLength); }
+    if (schema.maxLength !== undefined) { parts.push('maxLength: ' + schema.maxLength); }
+    if (schema.pattern) { parts.push('pattern: ' + schema.pattern); }
+    if (!parts.length) { return ''; }
+    return ' <span class="muted small">(' + esc(parts.join(', ')) + ')</span>';
   }
 
   function paramInput(p, spec, schema) {
@@ -667,29 +734,52 @@
       var r = responses[code] || {};
       var content = r.content || {};
       var cts = Object.keys(content);
-      var schema = null;
-      var sample = null;
+      var blocks = [];
       if (cts.length) {
-        var first = content[cts[0]] || {};
-        schema = first.schema || null;
-        if (first.example !== undefined) { sample = first.example; }
-        else if (schema) { sample = sampleFromSchema(state.spec, schema, 0, {}); }
+        cts.forEach(function (ct) {
+          var media = content[ct] || {};
+          var mSchema = media.schema || null;
+          var mSample = media.example;
+          if (mSample === undefined && media.examples && typeof media.examples === 'object') {
+            var exNames = Object.keys(media.examples);
+            if (exNames.length) {
+              var firstEx = media.examples[exNames[0]] || {};
+              mSample = firstEx.value !== undefined ? firstEx.value : mSample;
+            }
+          }
+          if (mSample === undefined && mSchema) { mSample = sampleFromSchema(state.spec, mSchema, 0, {}); }
+          blocks.push({ ct: ct, schema: mSchema, sample: mSample });
+        });
       } else if (r.schema) {
-        schema = r.schema;
-        sample = sampleFromSchema(state.spec, schema, 0, {});
+        blocks.push({ ct: '', schema: r.schema, sample: sampleFromSchema(state.spec, r.schema, 0, {}) });
       }
       html += '<div class="response-card"><div class="response-head">' +
         '<span class="response-code">' + esc(code) + '</span>' +
         '<span class="muted small">' + esc(r.description || '') + '</span>' +
         cts.map(function (c) { return '<span class="chip">' + esc(c) + '</span>'; }).join('') +
         '</div><div class="response-body">';
-      if (schema) {
-        html += '<details class="collapsible" open><summary>Schema</summary><div class="collapsible-body">' + renderSchemaTree(state.spec, schema, 0, {}) + '</div></details>';
+      if (r.headers && Object.keys(r.headers).length) {
+        html += '<div class="sub-title">Response Headers</div><table><thead><tr><th>名称</th><th>类型</th><th>说明</th></tr></thead><tbody>';
+        Object.keys(r.headers).forEach(function (hn) {
+          var hp = r.headers[hn] || {};
+          if (hp.$ref) {
+            var hpr = resolveRef(state.spec, hp.$ref);
+            if (hpr) { hp = hpr; }
+          }
+          html += '<tr><td><span class="param-name">' + esc(hn) + '</span></td><td><span class="param-type">' + esc(schemaType(state.spec, hp.schema || {})) + '</span></td><td>' + esc(hp.description || '') + '</td></tr>';
+        });
+        html += '</tbody></table>';
       }
-      if (sample !== null && sample !== undefined) {
-        html += '<details class="collapsible"><summary>Example</summary><div class="collapsible-body"><pre class="code">' + highlightJson(safeJson(sample)) + '</pre></div></details>';
-      }
-      if (!schema && !sample && r.description) { html += '<div class="muted small">' + esc(r.description) + '</div>'; }
+      blocks.forEach(function (b) {
+        if (b.ct && blocks.length > 1) { html += '<div class="sub-title">' + esc(b.ct) + '</div>'; }
+        if (b.schema) {
+          html += '<details class="collapsible" open><summary>Schema</summary><div class="collapsible-body">' + renderSchemaTree(state.spec, b.schema, 0, {}) + '</div></details>';
+        }
+        if (b.sample !== null && b.sample !== undefined) {
+          html += '<details class="collapsible"><summary>Example</summary><div class="collapsible-body"><pre class="code">' + highlightJson(typeof b.sample === 'string' ? b.sample : safeJson(b.sample)) + '</pre></div></details>';
+        }
+      });
+      if (!blocks.length && r.description) { html += '<div class="muted small">' + esc(r.description) + '</div>'; }
       html += '</div></div>';
     });
     return html;
@@ -711,15 +801,27 @@
     html += '<div class="meta-row">';
     (item.tags || []).forEach(function (t) { html += '<span class="chip chip-accent">' + esc(t) + '</span>'; });
     if (op.operationId) { html += '<span class="chip">operationId: ' + esc(op.operationId) + '</span>'; }
-    if (op['x-operation']) { html += '<span class="chip">x-operation: ' + esc(op['x-operation']) + '</span>'; }
-    if (op['x-idempotent'] !== undefined) { html += '<span class="chip">x-idempotent: ' + esc(op['x-idempotent']) + '</span>'; }
+    var secReqs = op.security !== undefined ? op.security : (spec.security || []);
+    var secNames = [];
+    (secReqs || []).forEach(function (req) {
+      Object.keys(req || {}).forEach(function (n) { if (secNames.indexOf(n) < 0) { secNames.push(n); } });
+    });
+    if (secNames.length) {
+      html += '<span class="chip chip-accent">security: ' + esc(secNames.join(', ')) + '</span>';
+    }
+    Object.keys(op).forEach(function (k) {
+      if (k.indexOf('x-') !== 0) { return; }
+      var val = op[k];
+      var text = typeof val === 'object' && val !== null ? JSON.stringify(val) : String(val);
+      html += '<span class="chip">' + esc(k) + ': ' + esc(text) + '</span>';
+    });
     html += '</div>';
     html += '<div class="url-bar"><span class="url-method">' + esc(item.method.toUpperCase()) + '</span>' +
       '<span class="url-text" id="op-url">' + esc(fullUrl) + '</span>' +
       '<button class="btn btn-sm copy-btn" id="copy-url" type="button">复制 URL</button></div>';
 
     // parameters grouped by location
-    var groups = groupedParameters(op);
+    var groups = groupedParameters(item);
     var groupHtml = '';
     PARAM_GROUPS.forEach(function (pair) {
       var loc = pair[0];
@@ -733,7 +835,8 @@
           var resolved = resolveRef(spec, p.$ref);
           if (resolved) { p = resolved; schema = p.schema || {}; }
         }
-        var extra = '';
+        var extra = paramConstraints(schema);
+        if (schema.enum) { extra += ' <span class="chip">enum: ' + esc(schema.enum.join(' | ')) + '</span>'; }
         if (p['x-refModel']) { extra += ' <span class="chip chip-accent">refModel: ' + esc(p['x-refModel']) + '</span>'; }
         if (p['x-dictCode']) { extra += ' <span class="chip chip-accent">dict: ' + esc(p['x-dictCode']) + '</span>'; }
         var required = p.required || loc === 'path';
@@ -768,7 +871,14 @@
       } else {
         html += '<div class="meta-row"><span class="chip">' + esc(ct) + '</span></div>';
       }
-      html += '<details class="collapsible" open><summary>Schema</summary><div class="collapsible-body">' + renderSchemaTree(spec, rbSchema, 0, {}) + '</div></details>';
+      var rbSchemaHtml = '';
+      cts.forEach(function (c, idx) {
+        var sc = (content[c] || {}).schema || {};
+        rbSchemaHtml += '<div class="rb-schema-block' + (idx === 0 ? '' : ' hidden') + '" data-ct="' + esc(c) + '">' +
+          renderSchemaTree(spec, sc, 0, {}) + '</div>';
+      });
+      if (!cts.length) { rbSchemaHtml = renderSchemaTree(spec, rbSchema, 0, {}); }
+      html += '<details class="collapsible" open><summary>Schema</summary><div class="collapsible-body" id="rb-schema-wrap">' + rbSchemaHtml + '</div></details>';
       var sample = sampleFromSchema(spec, rbSchema, 0, {});
       var sampleText = sample === null || sample === undefined ? '' : safeJson(sample);
       html += '<textarea id="rb-body" class="param-input" placeholder="请求体">' + esc(sampleText) + '</textarea>';
@@ -803,6 +913,9 @@
         var smp = sampleFromSchema(spec, s, 0, {});
         var rbBody = $('rb-body');
         if (rbBody) { rbBody.value = smp === null || smp === undefined ? '' : safeJson(smp); }
+        document.querySelectorAll('.rb-schema-block').forEach(function (blk) {
+          blk.classList.toggle('hidden', blk.getAttribute('data-ct') !== ctSel.value);
+        });
       });
     }
     $('btn-try').addEventListener('click', function () {
@@ -875,6 +988,12 @@
     var headers = {};
     Object.keys(inputs.values.header || {}).forEach(function (k) { headers[k] = inputs.values.header[k]; });
     inputs.extraHeaders.forEach(function (kv) { headers[kv[0]] = kv[1]; });
+    var cookiePairs = Object.keys(inputs.values.cookie || {}).map(function (k) {
+      return k + '=' + inputs.values.cookie[k];
+    });
+    if (cookiePairs.length && !headers['Cookie'] && !headers['cookie']) {
+      headers['Cookie'] = cookiePairs.join('; ');
+    }
     var method = item.method.toUpperCase();
     var body = null;
     if (!['GET', 'HEAD'].includes(method) && inputs.body !== '') {
@@ -965,6 +1084,12 @@
     if (home) { home.classList.toggle('active', state.view === 'overview'); }
   }
 
+  function setHash(target, push) {
+    if (location.hash === target) { return; }
+    if (push) { history.pushState(null, '', target); }
+    else { history.replaceState(null, '', target); }
+  }
+
   function selectOperation(key, pushHash) {
     var item = findOperation(key);
     if (!item) { return; }
@@ -978,8 +1103,7 @@
     $('detail').classList.remove('hidden');
     renderOperationDetail(item);
     if (pushHash) {
-      var target = '#op=' + encodeURIComponent(key);
-      if (location.hash !== target) { history.replaceState(null, '', target); }
+      setHash('#op=' + encodeURIComponent(key), true);
     }
   }
 
@@ -994,9 +1118,7 @@
     $('models-panel').classList.add('hidden');
     $('detail').classList.remove('hidden');
     renderOverview();
-    if (pushHash) {
-      if (location.hash !== '#overview') { history.replaceState(null, '', '#overview'); }
-    }
+    if (pushHash) { setHash('#overview', true); }
   }
 
   function showModels(pushHash) {
@@ -1006,9 +1128,7 @@
     updateHomeActive();
     renderNav();
     renderModels();
-    if (pushHash) {
-      if (location.hash !== '#models') { history.replaceState(null, '', '#models'); }
-    }
+    if (pushHash) { setHash('#models', true); }
   }
 
   function selectFromHash() {
@@ -1113,6 +1233,7 @@
       try { localStorage.setItem('zmeta_openapi_theme', document.body.classList.contains('dark') ? 'dark' : 'light'); } catch (e) { /* ignore */ }
     });
     window.addEventListener('hashchange', function () { selectFromHash(); });
+    window.addEventListener('popstate', function () { selectFromHash(); });
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape') {
         if (!$('auth-modal').classList.contains('hidden')) { closeModal(); return; }
