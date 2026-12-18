@@ -69,6 +69,9 @@ public class BizModelCollector {
                     fd.setRefModel(fieldAnn.refModel());
                     fd.setRefModule(fieldAnn.refModule());
                     fd.setDictCode(fieldAnn.dictCode());
+                    fd.setDescription(fieldAnn.description());
+                    fd.setRequired(fieldAnn.required());
+                    fd.setExample(fieldAnn.example());
                     fields.add(fd);
                 }
                 dto.setFields(fields);
@@ -312,6 +315,9 @@ public class BizModelCollector {
         private String refModel;
         private String refModule;
         private String dictCode;
+        private String description;
+        private boolean required;
+        private String example;
 
         public String getName() {
             return name;
@@ -359,6 +365,30 @@ public class BizModelCollector {
 
         public void setDictCode(String dictCode) {
             this.dictCode = dictCode;
+        }
+
+        public String getDescription() {
+            return description;
+        }
+
+        public void setDescription(String description) {
+            this.description = description;
+        }
+
+        public boolean isRequired() {
+            return required;
+        }
+
+        public void setRequired(boolean required) {
+            this.required = required;
+        }
+
+        public String getExample() {
+            return example;
+        }
+
+        public void setExample(String example) {
+            this.example = example;
         }
     }
 }

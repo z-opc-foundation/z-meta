@@ -38,6 +38,15 @@ public class BizApiDTO {
     /** 方法名。 */
     private String methodName;
 
+    /** 业务操作类型（来自 @BizMethod）。 */
+    private String operationType;
+
+    /** 是否幂等（来自 @BizMethod）。 */
+    private Boolean idempotent;
+
+    /** Java 返回类型全名。 */
+    private String returnType;
+
     /** 入参。 */
     private List<BizParamDTO> params = new ArrayList<>();
 
@@ -111,6 +120,30 @@ public class BizApiDTO {
 
     public void setMethodName(String methodName) {
         this.methodName = methodName;
+    }
+
+    public String getOperationType() {
+        return operationType;
+    }
+
+    public void setOperationType(String operationType) {
+        this.operationType = operationType;
+    }
+
+    public Boolean getIdempotent() {
+        return idempotent;
+    }
+
+    public void setIdempotent(Boolean idempotent) {
+        this.idempotent = idempotent;
+    }
+
+    public String getReturnType() {
+        return returnType;
+    }
+
+    public void setReturnType(String returnType) {
+        this.returnType = returnType;
     }
 
     public List<BizParamDTO> getParams() {

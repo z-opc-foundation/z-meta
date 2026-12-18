@@ -18,6 +18,12 @@ public @interface BizField {
 
     String dictCode() default "";
 
+    String description() default "";
+
+    boolean required() default false;
+
+    String example() default "";
+
     enum FieldType {
         STRING, INTEGER, DECIMAL, BOOLEAN, DATE, DATETIME, ENUM, REF, TEXT, JSON
     }

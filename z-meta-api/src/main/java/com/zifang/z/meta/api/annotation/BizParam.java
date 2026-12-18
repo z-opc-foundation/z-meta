@@ -70,6 +70,8 @@ public @interface BizParam {
         /** 请求体 */
         BODY,
         /** 请求头 */
-        HEADER
+        HEADER,
+        /** Cookie */
+        COOKIE
     }
 }

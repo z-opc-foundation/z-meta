@@ -119,11 +119,23 @@
       servers: [],
       paths: {},
       components: { schemas: s.definitions || {}, securitySchemes: s.securityDefinitions || {} },
-      tags: s.tags || []
+      tags: s.tags || [],
+      security: s.security || undefined
     };
     if (s.host || s.basePath) {
       var scheme = (s.schemes && s.schemes[0]) || 'http';
       out.servers.push({ url: scheme + '://' + (s.host || location.host) + (s.basePath || '') });
+    }
+    if (out.components.securitySchemes) {
+      Object.keys(out.components.securitySchemes).forEach(function (k) {
+        var d = out.components.securitySchemes[k];
+        if (!d) { return; }
+        if (d.type === 'basic') { d.type = 'http'; d.scheme = 'basic'; }
+        else if (d.type === 'oauth2') {
+          d.type = 'oauth2';
+          d.flows = d.flows || { implicit: { authorizationUrl: d.authorizationUrl || '', scopes: d.scopes || {}, tokenUrl: d.tokenUrl || '' } };
+        }
+      });
     }
     var globConsumes = s.consumes || ['application/json'];
     var methods = ['get', 'post', 'put', 'delete', 'patch', 'head', 'options'];
@@ -146,15 +158,22 @@
               }, {})
             };
           } else if (pr.in === 'formData') {
-            op.requestBody = op.requestBody || { content: { 'application/x-www-form-urlencoded': { schema: { type: 'object', properties: {} } } } };
-            var rf = op.requestBody.content['application/x-www-form-urlencoded'].schema;
-            rf.properties[pr.name] = pr;
+            var isFile = pr.type === 'file';
+            var formCt = isFile ? 'multipart/form-data' : 'application/x-www-form-urlencoded';
+            op.requestBody = op.requestBody || { content: {} };
+            op.requestBody.content[formCt] = op.requestBody.content[formCt] || { schema: { type: 'object', properties: {} } };
+            var rf = op.requestBody.content[formCt].schema;
+            var fp = { type: isFile ? 'string' : (pr.type || 'string'), description: pr.description || '' };
+            if (isFile) { fp.format = 'binary'; }
+            if (pr.enum) { fp.enum = pr.enum; }
+            rf.properties[pr.name] = fp;
             if (pr.required) { rf.required = (rf.required || []).concat(pr.name); }
           } else {
             newParams.push(pr);
           }
         });
         op.parameters = newParams;
+        if (op.security === undefined && s.security) { op.security = s.security; }
         if (op.responses) {
           Object.keys(op.responses).forEach(function (code) {
             var r = op.responses[code];
@@ -540,6 +559,9 @@
       } else if (type === 'apiKey') {
         var val2 = (state.auth[name] && state.auth[name].value) || '';
         html += '<div class="auth-row"><label>' + esc(s['in'] || 'header') + ': ' + esc(s.name || '') + '</label><input class="param-input auth-input" data-name="' + esc(name) + '" data-kind="apiKey" value="' + esc(val2) + '"/></div>';
+      } else if (type === 'oauth2' || type === 'openIdConnect' || type === 'openidconnect') {
+        var val3 = (state.auth[name] && state.auth[name].value) || '';
+        html += '<div class="auth-row"><label>Access Token</label><input class="param-input auth-input" data-name="' + esc(name) + '" data-kind="oauth2" value="' + esc(val3) + '" placeholder="粘贴 Access Token（将作为 Bearer 发送）"/></div>';
       } else {
         html += '<div class="muted small">暂不支持自动注入的类型：' + esc(type) + '</div>';
       }
@@ -574,7 +596,10 @@
       var s = schemes[name] || {};
       if (s.type === 'apiKey') {
         if (s['in'] === 'query') { urlObj.searchParams.set(s.name, entry.value); }
-        else { headers[s.name] = entry.value; }
+        else if (s['in'] === 'cookie') {
+          var prefix = headers['Cookie'] || headers['cookie'] || '';
+          headers['Cookie'] = (prefix ? prefix + '; ' : '') + (s.name || name) + '=' + entry.value;
+        } else { headers[s.name || name] = entry.value; }
         return true;
       }
       if (s.type === 'http') {
@@ -587,14 +612,23 @@
         }
         return true;
       }
+      if (s.type === 'oauth2' || s.type === 'openIdConnect' || s.type === 'openidconnect') {
+        headers['Authorization'] = 'Bearer ' + entry.value.replace(/^Bearer\s+/i, '');
+        return true;
+      }
       return false;
     }
     if (required && required.length) {
       for (var i = 0; i < required.length && !applied; i++) {
-        var names = Object.keys(required[i]);
+        var names = Object.keys(required[i] || {});
+        if (!names.length) { continue; }
+        var ready = true;
         for (var j = 0; j < names.length; j++) {
-          if (applyScheme(names[j])) { applied = true; break; }
+          if (!state.auth[names[j]] || !state.auth[names[j]].value) { ready = false; break; }
         }
+        if (!ready) { continue; }
+        for (var k = 0; k < names.length; k++) { applyScheme(names[k]); }
+        applied = true;
       }
     }
     if (!applied) {
@@ -723,10 +757,15 @@
   }
 
   function paramInput(p, spec, schema) {
+    var isArray = schema.type === 'array' || !!schema.items;
+    var isObject = schema.type === 'object';
     var placeholder = p.example !== undefined ? String(p.example)
       : (schema.example !== undefined ? String(schema.example)
         : (schema.default !== undefined ? String(schema.default) : ''));
-    var attrs = 'class="param-input param-value" data-in="' + esc(p.in) + '" data-name="' + esc(p.name) + '"';
+    if (isArray) { placeholder = placeholder || '多个值用逗号分隔'; }
+    if (isObject) { placeholder = placeholder || '{"key":"value"}'; }
+    var attrs = 'class="param-input param-value" data-in="' + esc(p.in) + '" data-name="' + esc(p.name) + '"'
+      + (isArray ? ' data-array="1"' : '') + (isObject ? ' data-object="1"' : '');
     if (schema.enum) {
       return '<select ' + attrs + '><option value="">--</option>' +
         schema.enum.map(function (v) { return '<option value="' + esc(v) + '">' + esc(v) + '</option>'; }).join('') + '</select>';
@@ -735,6 +774,38 @@
       return '<select ' + attrs + '><option value="">--</option><option value="true">true</option><option value="false">false</option></select>';
     }
     return '<input ' + attrs + ' value="' + esc(placeholder) + '" placeholder="' + esc(placeholder) + '"/>';
+  }
+
+  function formBodyEditorHtml(spec, ct, schema) {
+    var sc = schema || {};
+    if (sc.$ref) { var r = resolveRef(spec, sc.$ref); if (r) sc = r; }
+    var props = sc.properties || {};
+    var required = sc.required || [];
+    var html = '<div class="rb-form" data-ct="' + esc(ct) + '">';
+    Object.keys(props).forEach(function (name) {
+      var p = props[name] || {};
+      if (p.$ref) { var rp = resolveRef(spec, p.$ref); if (rp) p = rp; }
+      var label = name + (required.indexOf(name) >= 0 ? ' *' : '');
+      var attrs = 'class="param-input rb-field" data-field="' + esc(name) + '"';
+      var isFile = p.format === 'binary' || p.format === 'byte' || p.type === 'file';
+      html += '<div class="rb-form-row"><label class="try-field-label">' + esc(label)
+        + (p.description ? ' <span class="muted small">(' + esc(p.description) + ')</span>' : '') + '</label>';
+      if (isFile) {
+        html += '<input type="file" class="rb-field-file" data-field="' + esc(name) + '"/>';
+      } else if (p.enum) {
+        html += '<select ' + attrs + '><option value="">--</option>' + p.enum.map(function (v) {
+          return '<option value="' + esc(v) + '">' + esc(v) + '</option>';
+        }).join('') + '</select>';
+      } else if (p.type === 'boolean') {
+        html += '<select ' + attrs + '><option value="">--</option><option value="true">true</option><option value="false">false</option></select>';
+      } else {
+        var ph = p.example !== undefined ? String(p.example) : (p.default !== undefined ? String(p.default) : '');
+        html += '<input ' + attrs + ' value="' + esc(ph) + '" placeholder="' + esc(ph) + '"/>';
+      }
+      html += '</div>';
+    });
+    html += '<div class="muted small">multipart / 表单请求体将按字段名发送' + (required.length ? '，* 为必填' : '') + '。</div></div>';
+    return html;
   }
 
   function renderResponses(op) {
@@ -891,9 +962,17 @@
       });
       if (!cts.length) { rbSchemaHtml = renderSchemaTree(spec, rbSchema, 0, {}); }
       html += '<details class="collapsible" open><summary>Schema</summary><div class="collapsible-body" id="rb-schema-wrap">' + rbSchemaHtml + '</div></details>';
-      var sample = sampleFromSchema(spec, rbSchema, 0, {});
-      var sampleText = sample === null || sample === undefined ? '' : safeJson(sample);
-      html += '<textarea id="rb-body" class="param-input" placeholder="请求体">' + esc(sampleText) + '</textarea>';
+      function bodyEditorFor(c) {
+        var ctype = c || 'application/json';
+        var sc = (content[ctype] || {}).schema || {};
+        if (ctype.indexOf('multipart/form-data') >= 0 || ctype.indexOf('application/x-www-form-urlencoded') >= 0) {
+          return formBodyEditorHtml(spec, ctype, sc);
+        }
+        var sample = sampleFromSchema(spec, sc, 0, {});
+        var sampleText = sample === null || sample === undefined ? '' : safeJson(sample);
+        return '<textarea id="rb-body" class="param-input" placeholder="请求体">' + esc(sampleText) + '</textarea>';
+      }
+      html += '<div id="rb-editor">' + bodyEditorFor(ct) + '</div>';
     }
 
     html += '<div class="section-title">响应</div>' + renderResponses(op);
@@ -921,10 +1000,8 @@
     var ctSel = $('rb-content-type');
     if (ctSel) {
       ctSel.addEventListener('change', function () {
-        var s = ((content[ctSel.value] || {}).schema) || {};
-        var smp = sampleFromSchema(spec, s, 0, {});
-        var rbBody = $('rb-body');
-        if (rbBody) { rbBody.value = smp === null || smp === undefined ? '' : safeJson(smp); }
+        var editor = $('rb-editor');
+        if (editor) { editor.innerHTML = bodyEditorFor(ctSel.value); }
         document.querySelectorAll('.rb-schema-block').forEach(function (blk) {
           blk.classList.toggle('hidden', blk.getAttribute('data-ct') !== ctSel.value);
         });
@@ -950,6 +1027,8 @@
       $('try-result').innerHTML = '';
       var rbBody = $('rb-body');
       if (rbBody) { rbBody.value = ''; }
+      document.querySelectorAll('.rb-field').forEach(function (el) { el.value = ''; });
+      document.querySelectorAll('.rb-field-file').forEach(function (el) { el.value = ''; });
       document.querySelectorAll('.param-value').forEach(function (el) { el.value = ''; });
       var eh = $('try-headers');
       if (eh) { eh.value = ''; }
@@ -960,19 +1039,39 @@
 
   function collectInputs(item) {
     var values = { path: {}, query: {}, header: {}, cookie: {} };
+    var arrays = {};
+    var objects = {};
     document.querySelectorAll('.param-value').forEach(function (el) {
       var v = el.value;
       if (v !== '') {
         var loc = el.getAttribute('data-in');
+        var name = el.getAttribute('data-name');
         if (!values[loc]) { values[loc] = {}; }
-        values[loc][el.getAttribute('data-name')] = v;
+        values[loc][name] = v;
+        if (el.getAttribute('data-array') === '1') { arrays[loc + ':' + name] = true; }
+        if (el.getAttribute('data-object') === '1') { objects[loc + ':' + name] = true; }
       }
     });
-    var rb = $('rb-body');
-    var body = rb ? rb.value : '';
     var ctSel = $('rb-content-type');
     var ct = ctSel ? ctSel.value : (item.op.requestBody && item.op.requestBody.content ? Object.keys(item.op.requestBody.content)[0] : 'application/json');
     if (!ct) { ct = 'application/json'; }
+    var body = '';
+    var mode = 'raw';
+    var fields = [];
+    var formEl = document.querySelector('#rb-editor .rb-form');
+    if (formEl) {
+      mode = ct.indexOf('multipart/form-data') >= 0 ? 'multipart' : 'urlencoded';
+      formEl.querySelectorAll('.rb-field').forEach(function (el) {
+        fields.push({ name: el.getAttribute('data-field'), value: el.value, file: null });
+      });
+      formEl.querySelectorAll('.rb-field-file').forEach(function (el) {
+        var f = el.files && el.files[0];
+        if (f) { fields.push({ name: el.getAttribute('data-field'), value: '', file: f, fileName: f.name }); }
+      });
+    } else {
+      var rb = $('rb-body');
+      body = rb ? rb.value : '';
+    }
     var extraHeaders = [];
     var eh = $('try-headers');
     if (eh && eh.value) {
@@ -981,7 +1080,8 @@
         if (idx > 0) { extraHeaders.push([line.slice(0, idx).trim(), line.slice(idx + 1).trim()]); }
       });
     }
-    return { values: values, body: body, contentType: ct, extraHeaders: extraHeaders };
+    return { values: values, arrays: arrays, objects: objects, body: body, mode: mode, fields: fields,
+      contentType: ct, extraHeaders: extraHeaders };
   }
 
   function buildRequest(item) {
@@ -995,7 +1095,17 @@
     var urlStr = /^https?:\/\//i.test(server) ? server + path : server + path;
     var urlObj = new URL(urlStr, location.origin);
     Object.keys(inputs.values.query || {}).forEach(function (k) {
-      urlObj.searchParams.set(k, inputs.values.query[k]);
+      var v = inputs.values.query[k];
+      if (inputs.arrays['query:' + k]) {
+        v.split(',').forEach(function (part) { urlObj.searchParams.append(k, part.trim()); });
+      } else if (inputs.objects['query:' + k]) {
+        try {
+          var o = JSON.parse(v);
+          Object.keys(o).forEach(function (ok) { urlObj.searchParams.append(k + '[' + ok + ']', String(o[ok])); });
+        } catch (e) { urlObj.searchParams.set(k, v); }
+      } else {
+        urlObj.searchParams.set(k, v);
+      }
     });
     var headers = {};
     Object.keys(inputs.values.header || {}).forEach(function (k) { headers[k] = inputs.values.header[k]; });
@@ -1008,12 +1118,31 @@
     }
     var method = item.method.toUpperCase();
     var body = null;
-    if (!['GET', 'HEAD'].includes(method) && inputs.body !== '') {
-      body = inputs.body;
-      headers['Content-Type'] = headers['Content-Type'] || inputs.contentType;
+    var fields = [];
+    if (!['GET', 'HEAD'].includes(method)) {
+      if (inputs.mode === 'multipart') {
+        var fd = new FormData();
+        inputs.fields.forEach(function (f) {
+          if (f.file) { fd.append(f.name, f.file, f.fileName || f.file.name); }
+          else if (f.value !== '') { fd.append(f.name, f.value); }
+        });
+        fields = inputs.fields;
+        body = fd;
+      } else if (inputs.mode === 'urlencoded') {
+        var usp = new URLSearchParams();
+        inputs.fields.forEach(function (f) {
+          if (f.value !== '') { usp.append(f.name, f.value); }
+        });
+        fields = inputs.fields;
+        body = usp;
+      } else if (inputs.body !== '') {
+        body = inputs.body;
+        headers['Content-Type'] = headers['Content-Type'] || inputs.contentType;
+      }
     }
     applyAuthToRequest(headers, urlObj, item.op.security);
-    return { url: urlObj.toString(), method: method, headers: headers, body: body, contentType: inputs.contentType };
+    return { url: urlObj.toString(), method: method, headers: headers, body: body,
+      mode: inputs.mode, fields: fields, contentType: inputs.contentType };
   }
 
   function curlCommand(req) {
@@ -1021,7 +1150,16 @@
     Object.keys(req.headers).forEach(function (k) {
       parts.push("-H '" + k + ': ' + String(req.headers[k]).replace(/'/g, "'\\''") + "'");
     });
-    if (req.body) {
+    if (req.mode === 'multipart') {
+      req.fields.forEach(function (f) {
+        if (f.file) { parts.push("-F '" + f.name + '=@' + (f.fileName || 'file') + "'"); }
+        else if (f.value !== '') { parts.push("-F '" + f.name + '=' + String(f.value).replace(/'/g, "'\\''") + "'"); }
+      });
+    } else if (req.mode === 'urlencoded') {
+      req.fields.forEach(function (f) {
+        if (f.value !== '') { parts.push("--data-urlencode '" + f.name + '=' + String(f.value).replace(/'/g, "'\\''") + "'"); }
+      });
+    } else if (req.body) {
       parts.push("--data-raw '" + req.body.replace(/'/g, "'\\''") + "'");
     }
     return parts.join(' \\\n  ');
@@ -1072,11 +1210,36 @@
         '<button class="resp-tab active" data-target="resp-pane-body" type="button">Response Body</button>' +
         '<button class="resp-tab" data-target="resp-pane-headers" type="button">Response Headers</button>' +
         '<button class="resp-tab" data-target="resp-pane-curl" type="button">Request cURL</button></div>';
-      html += '<div id="resp-pane-body" class="resp-pane"><pre class="code">' + highlightJson(text) + '</pre></div>';
+      html += '<div id="resp-pane-body" class="resp-pane"><div class="try-bar">' +
+        '<button class="btn btn-sm" id="resp-copy-btn" type="button">复制响应</button>' +
+        '<button class="btn btn-sm" id="resp-download-btn" type="button">下载响应</button>' +
+        '<button class="btn btn-sm" id="resp-raw-btn" type="button">Raw</button></div>' +
+        '<pre class="code" id="resp-body-pre">' + highlightJson(text) + '</pre></div>';
       html += '<div id="resp-pane-headers" class="resp-pane hidden"><pre class="code">' + esc(respHeaders.join('\n')) + '</pre></div>';
       html += '<div id="resp-pane-curl" class="resp-pane hidden"><pre class="code">' + esc(curl) + '</pre></div>';
       html += '</div>';
       showResultBox(html);
+      var rawShown = false;
+      var pre = $('resp-body-pre');
+      var cp = $('resp-copy-btn');
+      if (cp) { cp.addEventListener('click', function () { copyText(text); }); }
+      var dl = $('resp-download-btn');
+      if (dl) { dl.addEventListener('click', function () {
+        var ct = res.headers.get('content-type') || 'application/octet-stream';
+        var ext = ct.indexOf('json') >= 0 ? '.json' : (ct.indexOf('html') >= 0 ? '.html' : (ct.indexOf('xml') >= 0 ? '.xml' : '.txt'));
+        var blob = new Blob([text], { type: ct });
+        var a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'response-' + Date.now() + ext;
+        document.body.appendChild(a); a.click();
+        setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+      }); }
+      var rawBtn = $('resp-raw-btn');
+      if (rawBtn && pre) { rawBtn.addEventListener('click', function () {
+        rawShown = !rawShown;
+        pre.innerHTML = rawShown ? esc(text) : highlightJson(text);
+        rawBtn.textContent = rawShown ? 'Pretty' : 'Raw';
+      }); }
     } catch (e) {
       var failCurl = curlCommand(req);
       showResultBox('<div class="resp-box"><div class="resp-head"><span class="badge delete">ERROR</span>' +

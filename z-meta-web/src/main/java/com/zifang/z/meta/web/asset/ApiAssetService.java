@@ -346,7 +346,8 @@ public class ApiAssetService {
             String namespace = trim(str(svc.get("namespace")));
             if (namespace.isEmpty()) namespace = defaultNamespace;
 
-            Map<String, Object> chosen = null;
+            List<Map<String, Object>> chosenList = new ArrayList<>();
+            Map<String, Object> fallbackInst = null;
             String queryError = null;
             try {
                 UriComponentsBuilder b = UriComponentsBuilder.fromUriString(addr + "/api/naming/getAllInstances")
@@ -363,28 +364,32 @@ public class ApiAssetService {
                     boolean enabled = !inst.containsKey("enabled") || bool(inst.get("enabled"));
                     if (!enabled) continue;
                     boolean healthy = !inst.containsKey("healthy") || bool(inst.get("healthy"));
-                    if (healthy) {
-                        chosen = inst;
-                        break;
-                    }
-                    if (chosen == null) chosen = inst;
+                    if (healthy) chosenList.add(inst);
+                    else if (fallbackInst == null) fallbackInst = inst;
                 }
             } catch (Exception e) {
                 queryError = shortError(e);
             }
+            if (chosenList.isEmpty() && fallbackInst != null) chosenList.add(fallbackInst);
 
             Target t = new Target();
             t.name = serviceName;
             t.source = "naming";
             t.autoName = false;
-            if (chosen == null) {
+            if (chosenList.isEmpty()) {
                 t.baseUrl = "";
                 t.preError = queryError != null ? "查询命名实例失败：" + queryError : "命名中心无可用实例";
                 String key = "naming-missing:" + serviceName;
                 if (keys.add(key)) targets.add(t);
                 continue;
             }
-            t.baseUrl = namingBaseUrl(chosen);
+            List<String> candidates = new ArrayList<>();
+            for (Map<String, Object> inst : chosenList) {
+                String u = namingBaseUrl(inst);
+                if (!u.isEmpty() && !candidates.contains(u)) candidates.add(u);
+            }
+            t.baseUrl = candidates.get(0);
+            t.candidateBaseUrls = candidates;
             if (keys.add(normalizeUrlKey(t.baseUrl))) targets.add(t);
         }
     }
@@ -467,6 +472,7 @@ public class ApiAssetService {
                 spec = generator.generate();
             } else {
                 spec = fetchSpecWithFallback(t);
+                r.setBaseUrl(t.baseUrl == null ? "" : t.baseUrl);
                 r.setSpecUrl(t.specUrl);
                 if (props.isFetchRepoInfo() && t.baseUrl != null && !t.baseUrl.isEmpty()) {
                     enrichRepoInfo(t, r);
@@ -490,36 +496,57 @@ public class ApiAssetService {
     }
 
     private Map<String, Object> fetchSpecWithFallback(Target t) {
-        List<String> urls = new ArrayList<>();
+        List<String> bases = new ArrayList<>();
         if (t.directSpecUrl != null) {
-            urls.add(t.directSpecUrl);
+            bases.add(null);
         } else {
-            urls.add(stripTrailingSlash(t.baseUrl) + normalizePath(props.getOpenapiPath()));
-            for (String p : props.getFallbackPaths()) {
-                if (p != null && !p.trim().isEmpty()) {
-                    urls.add(stripTrailingSlash(t.baseUrl) + normalizePath(p));
-                }
+            if (t.baseUrl != null && !t.baseUrl.isEmpty()) bases.add(t.baseUrl);
+            for (String c : t.candidateBaseUrls) {
+                if (c != null && !c.isEmpty() && !bases.contains(c)) bases.add(c);
             }
         }
         Exception last = null;
-        for (int i = 0; i < urls.size(); i++) {
-            String url = urls.get(i);
-            try {
-                Map<String, Object> body = restClient.get()
-                        .uri(URI.create(url))
-                        .accept(MediaType.APPLICATION_JSON)
-                        .retrieve().body(Map.class);
-                if (body == null) throw new IllegalStateException("返回空文档");
-                t.specUrl = url;
-                return body;
-            } catch (HttpClientErrorException e) {
-                last = e;
-                if (i < urls.size() - 1 && e.getStatusCode() == HttpStatus.NOT_FOUND) {
-                    continue;
+        for (String base : bases) {
+            List<String> urls = new ArrayList<>();
+            if (base == null) {
+                urls.add(t.directSpecUrl);
+            } else {
+                urls.add(stripTrailingSlash(base) + normalizePath(props.getOpenapiPath()));
+                for (String p : props.getFallbackPaths()) {
+                    if (p != null && !p.trim().isEmpty()) {
+                        urls.add(stripTrailingSlash(base) + normalizePath(p));
+                    }
                 }
-                throw new IllegalStateException("HTTP " + e.getStatusCode().value(), e);
-            } catch (Exception e) {
-                throw new IllegalStateException(shortError(e), e);
+            }
+            for (int i = 0; i < urls.size(); i++) {
+                String url = urls.get(i);
+                try {
+                    RestClient.RequestHeadersSpec<?> req = restClient.get()
+                            .uri(URI.create(url))
+                            .accept(MediaType.APPLICATION_JSON);
+                    String token = namingInternalToken();
+                    if (!token.isEmpty()) req = req.header("X-Z-Internal-Token", token);
+                    Map<String, Object> body = req.retrieve().body(Map.class);
+                    if (body == null) throw new IllegalStateException("返回空文档");
+                    if (base != null) t.baseUrl = base;
+                    t.specUrl = url;
+                    return body;
+                } catch (HttpClientErrorException e) {
+                    last = e;
+                    if (i < urls.size() - 1 && e.getStatusCode() == HttpStatus.NOT_FOUND) {
+                        continue;
+                    }
+                    if (!bases.isEmpty() && base != bases.get(bases.size() - 1)) {
+                        break;
+                    }
+                    throw new IllegalStateException("HTTP " + e.getStatusCode().value(), e);
+                } catch (Exception e) {
+                    last = e;
+                    if (!bases.isEmpty() && base != bases.get(bases.size() - 1)) {
+                        break;
+                    }
+                    throw new IllegalStateException(shortError(e), e);
+                }
             }
         }
         throw new IllegalStateException("OpenAPI 文档不可获取", last);
@@ -528,10 +555,12 @@ public class ApiAssetService {
     private void enrichRepoInfo(Target t, ApiAssetModels.RepoAsset r) {
         try {
             String url = stripTrailingSlash(t.baseUrl) + normalizePath(props.getRepoInfoPath());
-            Map<String, Object> body = restClient.get()
+            RestClient.RequestHeadersSpec<?> req = restClient.get()
                     .uri(URI.create(url))
-                    .accept(MediaType.APPLICATION_JSON)
-                    .retrieve().body(Map.class);
+                    .accept(MediaType.APPLICATION_JSON);
+            String token = namingInternalToken();
+            if (!token.isEmpty()) req = req.header("X-Z-Internal-Token", token);
+            Map<String, Object> body = req.retrieve().body(Map.class);
             Map<String, Object> data = mapOf(mapOf(body).get("data"));
             if (data.isEmpty()) data = mapOf(body);
             String repo = str(data.get("repo"));
@@ -1164,7 +1193,8 @@ public class ApiAssetService {
         return nullToEmpty(e.getSummary()) + "|" + nullToEmpty(e.getDescription()) + "|"
                 + nullToEmpty(e.getOperationType()) + "|" + e.isDeprecated() + "|"
                 + e.getIdempotent() + "|" + e.getParameterCount() + "|" + e.isHasRequestBody() + "|"
-                + String.join(",", tags);
+                + String.join(",", tags) + "|"
+                + String.join(",", e.getResponseCodes() == null ? Collections.emptyList() : e.getResponseCodes());
     }
 
     private String modelKey(ApiAssetModels.ModelAsset m) {
@@ -1178,7 +1208,8 @@ public class ApiAssetService {
         if (m.getFields() != null) {
             for (ApiAssetModels.ModelFieldAsset f : m.getFields()) {
                 sb.append('|').append(nullToEmpty(f.getFieldName())).append(':').append(nullToEmpty(f.getType()))
-                        .append(':').append(nullToEmpty(f.getRefModel())).append(':').append(nullToEmpty(f.getDictCode()));
+                        .append(':').append(nullToEmpty(f.getRefModel())).append(':').append(nullToEmpty(f.getDictCode()))
+                        .append(':').append(nullToEmpty(f.getDescription()));
             }
         }
         return sb.toString();
@@ -1309,6 +1340,7 @@ public class ApiAssetService {
         String preError;
         boolean self;
         boolean autoName;
+        List<String> candidateBaseUrls = new ArrayList<>();
     }
 
     private static final class ParsedRepo {

@@ -13,11 +13,16 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.CookieValue;
+import org.springframework.web.bind.annotation.MatrixVariable;
+import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.RestController;
 
 import jakarta.annotation.PostConstruct;
@@ -25,6 +30,7 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Parameter;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -65,76 +71,57 @@ public class ApiContractCollector {
     }
 
     private void collectClass(Class<?> clazz) {
-        String basePath = "";
-        RequestMapping classMapping = clazz.getAnnotation(RequestMapping.class);
-        if (classMapping != null && classMapping.value().length > 0) {
-            basePath = classMapping.value()[0];
-        }
+        List<String> basePaths = classBasePaths(clazz);
         BizApi classApiAnn = clazz.getAnnotation(BizApi.class);
 
-        for (Method method : clazz.getDeclaredMethods()) {
-            String[] paths = null;
-            String httpMethod = null;
-
-            GetMapping get = method.getAnnotation(GetMapping.class);
-            PostMapping post = method.getAnnotation(PostMapping.class);
-            PutMapping put = method.getAnnotation(PutMapping.class);
-            DeleteMapping delete = method.getAnnotation(DeleteMapping.class);
-            PatchMapping patch = method.getAnnotation(PatchMapping.class);
-
-            if (get != null) {
-                paths = get.value();
-                httpMethod = "GET";
-            } else if (post != null) {
-                paths = post.value();
-                httpMethod = "POST";
-            } else if (put != null) {
-                paths = put.value();
-                httpMethod = "PUT";
-            } else if (delete != null) {
-                paths = delete.value();
-                httpMethod = "DELETE";
-            } else if (patch != null) {
-                paths = patch.value();
-                httpMethod = "PATCH";
-            } else {
-                RequestMapping generic = method.getAnnotation(RequestMapping.class);
-                if (generic == null) continue;
-                paths = generic.value();
-                httpMethod = generic.method().length > 0 ? generic.method()[0].name() : "";
-            }
-            if (paths == null || paths.length == 0) paths = new String[] {""};
+        for (Method method : collectMethods(clazz)) {
+            List<String[]> mappings = methodMappings(method);
+            if (mappings.isEmpty()) continue;
 
             BizApi apiAnn = method.getAnnotation(BizApi.class);
             BizMethod methodAnn = method.getAnnotation(BizMethod.class);
             BizCause causeAnn = method.getAnnotation(BizCause.class);
 
-            for (String path : paths) {
-                String fullPath = normalize(basePath + path);
-                BizApiDTO dto = new BizApiDTO();
-                dto.setPath(fullPath);
-                dto.setHttpMethod(apiAnn != null && !apiAnn.httpMethod().isEmpty()
-                        ? apiAnn.httpMethod() : httpMethod);
-                dto.setDeclaringClass(clazz.getName());
-                dto.setMethodName(method.getName());
-                dto.setProduces(apiAnn != null ? apiAnn.produces() : "application/json");
-                dto.setDeprecated(apiAnn != null && apiAnn.deprecated());
-                dto.setSummary(apiAnn != null ? apiAnn.summary()
-                        : (methodAnn != null ? methodAnn.name() : method.getName()));
-                dto.setDescription(apiAnn != null ? apiAnn.description()
-                        : (methodAnn != null ? methodAnn.description() : ""));
-                if (apiAnn != null && apiAnn.tags().length > 0) {
-                    dto.setTags(new ArrayList<>(Arrays.asList(apiAnn.tags())));
-                } else if (classApiAnn != null && classApiAnn.tags().length > 0) {
-                    dto.setTags(new ArrayList<>(Arrays.asList(classApiAnn.tags())));
+            for (String[] mapping : mappings) {
+                String baseMethod = mapping[1] == null || mapping[1].isEmpty() ? "GET" : mapping[1];
+                List<String> paths;
+                if (apiAnn != null && !apiAnn.path().isEmpty()) {
+                    paths = java.util.Collections.singletonList(apiAnn.path());
                 } else {
-                    dto.setTags(new ArrayList<>());
+                    paths = java.util.Collections.singletonList(mapping[0]);
                 }
-
-                List<BizParamDTO> params = collectParams(method, fullPath);
-                dto.setParams(params);
-
-                endpoints.put(dto.getHttpMethod() + " " + fullPath, dto);
+                if (paths.isEmpty()) paths = java.util.Collections.singletonList("");
+                for (String basePath : basePaths) {
+                    for (String path : paths) {
+                        String fullPath = normalize(joinPath(basePath, path));
+                        BizApiDTO dto = new BizApiDTO();
+                        dto.setPath(fullPath);
+                        dto.setHttpMethod(apiAnn != null && !apiAnn.httpMethod().isEmpty()
+                                ? apiAnn.httpMethod() : baseMethod);
+                        dto.setDeclaringClass(clazz.getName());
+                        dto.setMethodName(method.getName());
+                        dto.setReturnType(method.getGenericReturnType().getTypeName());
+                        dto.setProduces(apiAnn != null ? apiAnn.produces() : "application/json");
+                        dto.setDeprecated(apiAnn != null && apiAnn.deprecated());
+                        if (methodAnn != null) {
+                            dto.setOperationType(methodAnn.operation().name());
+                            dto.setIdempotent(methodAnn.idempotent());
+                        }
+                        dto.setSummary(apiAnn != null && !apiAnn.summary().isEmpty() ? apiAnn.summary()
+                                : (methodAnn != null ? methodAnn.name() : method.getName()));
+                        dto.setDescription(apiAnn != null && !apiAnn.description().isEmpty() ? apiAnn.description()
+                                : (methodAnn != null ? methodAnn.description() : ""));
+                        if (apiAnn != null && apiAnn.tags().length > 0) {
+                            dto.setTags(new ArrayList<>(Arrays.asList(apiAnn.tags())));
+                        } else if (classApiAnn != null && classApiAnn.tags().length > 0) {
+                            dto.setTags(new ArrayList<>(Arrays.asList(classApiAnn.tags())));
+                        } else {
+                            dto.setTags(new ArrayList<>());
+                        }
+                        dto.setParams(collectParams(method, fullPath));
+                        endpoints.put(dto.getHttpMethod() + " " + fullPath, dto);
+                    }
+                }
             }
 
             if (causeAnn != null) {
@@ -150,6 +137,92 @@ public class ApiContractCollector {
         }
     }
 
+    private List<String> classBasePaths(Class<?> clazz) {
+        List<String> out = new ArrayList<>();
+        RequestMapping mapping = clazz.getAnnotation(RequestMapping.class);
+        if (mapping != null) {
+            for (String p : mapping.value()) if (p != null && !p.isEmpty()) out.add(p);
+            for (String p : mapping.path()) if (p != null && !p.isEmpty()) out.add(p);
+        }
+        if (out.isEmpty()) out.add("");
+        return out;
+    }
+
+    private String joinPath(String a, String b) {
+        String x = a == null ? "" : a;
+        String y = b == null ? "" : b;
+        if (x.endsWith("/") && y.startsWith("/")) return x + y.substring(1);
+        return x + y;
+    }
+
+    private List<Method> collectMethods(Class<?> clazz) {
+        Map<String, Method> bySig = new LinkedHashMap<>();
+        List<Class<?>> queue = new ArrayList<>();
+        Class<?> cur = clazz;
+        while (cur != null && cur != Object.class) {
+            queue.add(cur);
+            cur = cur.getSuperclass();
+        }
+        List<Class<?>> interfaces = new ArrayList<>();
+        for (Class<?> c : new ArrayList<>(queue)) collectInterfaces(c, interfaces);
+        queue.addAll(interfaces);
+        for (Class<?> c : queue) {
+            for (Method m : c.getDeclaredMethods()) {
+                String sig = m.getName() + Arrays.toString(m.getParameterTypes());
+                bySig.putIfAbsent(sig, m);
+            }
+        }
+        return new ArrayList<>(bySig.values());
+    }
+
+    private void collectInterfaces(Class<?> c, List<Class<?>> out) {
+        if (c == null) return;
+        for (Class<?> i : c.getInterfaces()) {
+            if (!out.contains(i)) {
+                out.add(i);
+                collectInterfaces(i, out);
+            }
+        }
+    }
+
+    private List<String[]> methodMappings(Method method) {
+        List<String[]> out = new ArrayList<>();
+        GetMapping get = method.getAnnotation(GetMapping.class);
+        PostMapping post = method.getAnnotation(PostMapping.class);
+        PutMapping put = method.getAnnotation(PutMapping.class);
+        DeleteMapping delete = method.getAnnotation(DeleteMapping.class);
+        PatchMapping patch = method.getAnnotation(PatchMapping.class);
+        if (get != null) return mappingEntries(get.value(), get.path(), "GET");
+        if (post != null) return mappingEntries(post.value(), post.path(), "POST");
+        if (put != null) return mappingEntries(put.value(), put.path(), "PUT");
+        if (delete != null) return mappingEntries(delete.value(), delete.path(), "DELETE");
+        if (patch != null) return mappingEntries(patch.value(), patch.path(), "PATCH");
+        RequestMapping generic = method.getAnnotation(RequestMapping.class);
+        if (generic == null) return out;
+        List<String> paths = new ArrayList<>();
+        for (String p : generic.value()) if (p != null && !p.isEmpty()) paths.add(p);
+        for (String p : generic.path()) if (p != null && !p.isEmpty()) paths.add(p);
+        if (paths.isEmpty()) paths.add("");
+        if (generic.method().length == 0) {
+            for (String p : paths) out.add(new String[]{p, ""});
+        } else {
+            for (RequestMethod rm : generic.method()) {
+                for (String p : paths) out.add(new String[]{p, rm.name()});
+            }
+        }
+        return out;
+    }
+
+    private List<String[]> mappingEntries(String[] values, String[] paths, String httpMethod) {
+        List<String[]> out = new ArrayList<>();
+        List<String> merged = new ArrayList<>();
+        for (String p : values) if (p != null && !p.isEmpty()) merged.add(p);
+        for (String p : paths) if (p != null && !p.isEmpty()) merged.add(p);
+        if (merged.isEmpty()) merged.add("");
+        for (String p : merged) out.add(new String[]{p, httpMethod});
+        return out;
+    }
+
     /** 采集方法入参的业务语义；业务注解优先，其次从 Spring 映射注解补全调用契约。 */
     private List<BizParamDTO> collectParams(Method method, String fullPath) {
         List<BizParamDTO> params = new ArrayList<>();
@@ -159,12 +232,18 @@ public class ApiContractCollector {
             PathVariable pathVariable = parameter.getAnnotation(PathVariable.class);
             RequestHeader requestHeader = parameter.getAnnotation(RequestHeader.class);
             RequestBody requestBody = parameter.getAnnotation(RequestBody.class);
+            RequestPart requestPart = parameter.getAnnotation(RequestPart.class);
+            CookieValue cookieValue = parameter.getAnnotation(CookieValue.class);
+            ModelAttribute modelAttribute = parameter.getAnnotation(ModelAttribute.class);
+            MatrixVariable matrixVariable = parameter.getAnnotation(MatrixVariable.class);
             if (paramAnn == null && requestParam == null && pathVariable == null
-                    && requestHeader == null && requestBody == null) {
+                    && requestHeader == null && requestBody == null && requestPart == null
+                    && cookieValue == null && modelAttribute == null && matrixVariable == null) {
                 continue;
             }
             BizParamDTO pd = new BizParamDTO();
             pd.setFieldName(parameter.getName());
+            pd.setJavaType(parameter.getParameterizedType().getTypeName());
             if (paramAnn != null) {
                 pd.setName(paramAnn.name());
                 pd.setType(paramAnn.type().name());
@@ -175,15 +254,17 @@ public class ApiContractCollector {
                 pd.setDictCode(paramAnn.dictCode());
                 pd.setPosition(inferPosition(paramAnn, parameter, fullPath));
             } else {
-                pd.setName(springParamName(parameter, requestParam, pathVariable, requestHeader));
+                pd.setName(springParamName(parameter, requestParam, pathVariable, requestHeader,
+                        requestPart, cookieValue, matrixVariable));
                 pd.setType(inferFieldType(parameter.getType()));
-                pd.setRequired(springRequired(requestParam, pathVariable, requestHeader, requestBody));
+                pd.setRequired(springRequired(requestParam, pathVariable, requestHeader, requestBody,
+                        requestPart, cookieValue, matrixVariable));
                 pd.setDescription("");
                 pd.setRefModel("");
                 pd.setRefModule("");
                 pd.setDictCode("");
                 pd.setPosition(springPosition(parameter, requestParam, pathVariable, requestHeader,
-                        requestBody, fullPath));
+                        requestBody, requestPart, cookieValue, modelAttribute, matrixVariable, fullPath));
             }
             params.add(pd);
         }
@@ -191,7 +272,9 @@ public class ApiContractCollector {
     }
 
     private String springParamName(Parameter parameter, RequestParam requestParam,
-                                   PathVariable pathVariable, RequestHeader requestHeader) {
+                                   PathVariable pathVariable, RequestHeader requestHeader,
+                                   RequestPart requestPart, CookieValue cookieValue,
+                                   MatrixVariable matrixVariable) {
         if (requestParam != null) {
             if (!requestParam.name().isEmpty()) return requestParam.name();
             if (!requestParam.value().isEmpty()) return requestParam.value();
@@ -204,24 +287,44 @@ public class ApiContractCollector {
             if (!requestHeader.name().isEmpty()) return requestHeader.name();
             if (!requestHeader.value().isEmpty()) return requestHeader.value();
         }
+        if (requestPart != null) {
+            if (!requestPart.name().isEmpty()) return requestPart.name();
+            if (!requestPart.value().isEmpty()) return requestPart.value();
+        }
+        if (cookieValue != null) {
+            if (!cookieValue.name().isEmpty()) return cookieValue.name();
+            if (!cookieValue.value().isEmpty()) return cookieValue.value();
+        }
+        if (matrixVariable != null) {
+            if (!matrixVariable.name().isEmpty()) return matrixVariable.name();
+            if (!matrixVariable.value().isEmpty()) return matrixVariable.value();
+        }
         return parameter.getName();
     }
 
     private boolean springRequired(RequestParam requestParam, PathVariable pathVariable,
-                                   RequestHeader requestHeader, RequestBody requestBody) {
+                                   RequestHeader requestHeader, RequestBody requestBody,
+                                   RequestPart requestPart, CookieValue cookieValue,
+                                   MatrixVariable matrixVariable) {
         if (requestParam != null) return requestParam.required();
         if (pathVariable != null) return pathVariable.required();
         if (requestHeader != null) return requestHeader.required();
+        if (requestPart != null) return requestPart.required();
+        if (cookieValue != null) return cookieValue.required();
+        if (matrixVariable != null) return matrixVariable.required();
         return requestBody == null || requestBody.required();
     }
 
     private String springPosition(Parameter parameter, RequestParam requestParam,
                                   PathVariable pathVariable, RequestHeader requestHeader,
-                                  RequestBody requestBody, String fullPath) {
-        if (requestBody != null) return BizParam.Position.BODY.name();
-        if (pathVariable != null) return BizParam.Position.PATH.name();
+                                  RequestBody requestBody, RequestPart requestPart,
+                                  CookieValue cookieValue, ModelAttribute modelAttribute,
+                                  MatrixVariable matrixVariable, String fullPath) {
+        if (requestBody != null || requestPart != null) return BizParam.Position.BODY.name();
+        if (pathVariable != null || matrixVariable != null) return BizParam.Position.PATH.name();
         if (requestHeader != null) return BizParam.Position.HEADER.name();
-        if (requestParam != null) return BizParam.Position.QUERY.name();
+        if (cookieValue != null) return BizParam.Position.COOKIE.name();
+        if (requestParam != null || modelAttribute != null) return BizParam.Position.QUERY.name();
         String name = parameter.getName();
         if (name != null && fullPath.contains("{" + name + "}")) {
             return BizParam.Position.PATH.name();

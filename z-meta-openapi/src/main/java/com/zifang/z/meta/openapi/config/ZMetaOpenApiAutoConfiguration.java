@@ -9,6 +9,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 
 /**
  * 自研 OpenAPI 纯能力自动装配。
@@ -57,8 +58,22 @@ public class ZMetaOpenApiAutoConfiguration {
     @Bean
     @ConditionalOnMissingBean
     public OpenApiDocumentGenerator openApiDocumentGenerator(BizModelCollector modelCollector,
-                                                             ApiContractCollector apiCollector) {
-        return new OpenApiDocumentGenerator(modelCollector, apiCollector);
+                                                             ApiContractCollector apiCollector,
+                                                             Environment environment) {
+        String title = environment.getProperty("z.meta.openapi.title",
+                environment.getProperty("z.repo.name",
+                        environment.getProperty("spring.application.name", "z-meta 元数据 API")));
+        String version = environment.getProperty("z.meta.openapi.version",
+                environment.getProperty("z.repo.version",
+                        environment.getProperty("info.version", "1.1.0")));
+        String serverUrl = environment.getProperty("z.meta.openapi.server-url", "");
+        if (serverUrl.trim().isEmpty()) {
+            String ctx = environment.getProperty("server.servlet.context-path", "").trim();
+            if (ctx.endsWith("/")) ctx = ctx.substring(0, ctx.length() - 1);
+            if (!ctx.isEmpty() && !ctx.startsWith("/")) ctx = "/" + ctx;
+            serverUrl = ctx;
+        }
+        return new OpenApiDocumentGenerator(modelCollector, apiCollector, title, version, serverUrl);
     }
 
     /**

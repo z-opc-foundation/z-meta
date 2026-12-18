@@ -32,8 +32,11 @@ public class BizParamDTO {
     /** 字典编码。 */
     private String dictCode;
 
-    /** 参数位置（QUERY/PATH/BODY/HEADER）。 */
+    /** 参数位置（QUERY/PATH/BODY/HEADER/COOKIE）。 */
     private String position;
+
+    /** Java 原始类型全名。 */
+    private String javaType;
 
     public String getName() {
         return name;
@@ -97,6 +100,14 @@ public class BizParamDTO {
 
     public void setDictCode(String dictCode) {
         this.dictCode = dictCode;
+    }
+
+    public String getJavaType() {
+        return javaType;
+    }
+
+    public void setJavaType(String javaType) {
+        this.javaType = javaType;
     }
 
     public String getPosition() {
