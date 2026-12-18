@@ -41,7 +41,7 @@
 | 接口契约采集 | `ApiContractCollector`（扫 `@RestController`） | 路径与 HTTP 方法一律取自 Spring 映射注解，`@Biz*` 只补业务语义；产出 `BizApiDTO` 端点契约 |
 | 自研 OpenAPI 文档 | `MetaDocumentController` + `OpenApiDocumentGenerator` | `GET /api/meta/openapi.json`：OpenAPI 3.1 文档 + `components.schemas` 业务模型 + 参数 `x-refModel`/`x-dictCode` + 端点 `x-operation` + 顶层 `x-causes` |
 | 自研 OpenAPI 文档 UI | `MetaOpenApiUiController` + `META-INF/meta-openapi-ui/` 静态资源 | `GET /api/meta/openapi-ui/`：零第三方依赖的 Swagger UI 等价页面——按 Tag 分组/搜索/方法过滤、参数与请求体表单、Try it out 真实发包、cURL 生成、鉴权（Bearer/Basic/API Key）、Schema 模型展开、外部 spec URL 加载、深链、深浅色；`GET /config` 返回默认 spec 地址；顶栏「资产归纳」视图展示跨仓 API 资产总览 |
-| 跨仓 API 资产归纳 | `ApiAssetController` + `ApiAssetService` | 主动感知本进程、`z.meta.assets.repos` 显式仓库与 Z-Config 命名中心注册实例，抓取各仓 `/api/meta/openapi.json`（404 回退 `/v3/api-docs`、`/v2/api-docs`），归纳仓库摘要、接口清单、数据模型、标签分布与全局方法分布；结果带 TTL 缓存，支持强制刷新 |
+| 跨仓 API 资产归纳 | `ApiAssetController` + `ApiAssetService` | 主动感知本进程、`z.meta.assets.repos` 显式仓库与 Z-Config 命名中心注册实例（自动附带 `z.config.internal-token` 内部令牌），抓取各仓 `/api/meta/openapi.json`（404 回退 `/v3/api-docs`、`/v2/api-docs`），归纳仓库摘要、接口清单、数据模型、标签分布与全局方法分布；`z.meta.assets.enabled=false` 可关闭；结果带 TTL 缓存，支持强制刷新 |
 | 因果链导出 | `MetaDocumentController` | `GET /api/meta/causes`（因果边）、`GET /api/meta/methods`（方法元数据）—— 供认知板块摄取 |
 | 技术资源台账 | `ResourceController` + `ResourceCollector` + `ResourceProviderRegistry` | 各模块实现 `ResourceProvider`（在 `z-meta-api`）主动上报数据库/缓存/队列/模型服务/存储桶，z-meta 自动登记并落库 `z_resource`；`POST /api/meta/resource/collect` 触发采集，`GET /list` 查台账，`GET /providers` 查上报方花名册 |
 | 健康检查 | `HealthController`（bean 名 `metaHealthController`） | 固定返回 `z-meta is running` |

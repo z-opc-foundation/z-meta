@@ -5,6 +5,11 @@ import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import com.zifang.z.meta.core.collector.ApiContractCollector;
+import com.zifang.z.meta.core.collector.BizModelCollector;
+import com.zifang.z.meta.core.openapi.OpenApiDocumentGenerator;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.mock.env.MockEnvironment;
 
 import java.io.IOException;
@@ -118,6 +123,7 @@ class ApiAssetServiceTest {
         HttpServer server = startServer(exchange -> {
             String path = exchange.getRequestURI().getPath();
             if ("/api/naming/listServices".equals(path)) {
+                assertEquals("secret-token", exchange.getRequestHeaders().getFirst("X-Z-Internal-Token"));
                 respond(exchange, 200, "{\"code\":200,\"success\":true,\"data\":[{\"serviceName\":\"z-demo\",\"group\":\"DEFAULT_GROUP\",\"namespace\":\"public\"}]}");
             } else if ("/api/naming/getAllInstances".equals(path)) {
                 int port = exchange.getLocalAddress().getPort();
@@ -132,7 +138,8 @@ class ApiAssetServiceTest {
         ApiAssetProperties props = baseProps();
         props.setNamingEnabled(true);
         props.setNamingServerAddr("127.0.0.1:" + server.getAddress().getPort());
-        ApiAssetService service = new ApiAssetService(props, new MockEnvironment(), null);
+        MockEnvironment env = new MockEnvironment().withProperty("z.config.internal-token", "secret-token");
+        ApiAssetService service = new ApiAssetService(props, env, null);
 
         ApiAssetModels.Overview overview = service.overview();
         assertTrue(overview.getDiscovery().isNamingEnabled());
@@ -178,6 +185,33 @@ class ApiAssetServiceTest {
         assertTrue(failed.getError().contains("500"), failed.getError());
         assertEquals(1, overview.getSummary().getOkRepoCount());
         assertEquals(1, overview.getSummary().getFailedRepoCount());
+    }
+
+
+    @Test
+    @DisplayName("本进程与显式配置指向同一地址时只统计一次")
+    void selfAndExplicitSameUrlAreDeduped() throws Exception {
+        HttpServer server = startServer(exchange -> {
+            if ("/api/meta/openapi.json".equals(exchange.getRequestURI().getPath())) {
+                respond(exchange, 200, "{\"openapi\":\"3.1.0\",\"info\":{\"title\":\"自身\",\"version\":\"1.0\"},\"paths\":{\"/ping\":{\"get\":{\"summary\":\"ping\",\"responses\":{\"200\":{\"description\":\"ok\"}}}}}}");
+            } else {
+                respond(exchange, 404, "{}");
+            }
+        });
+        ApiAssetProperties props = baseProps();
+        props.setIncludeSelf(true);
+        props.setSelfName("self-demo");
+        props.setRepos(List.of(baseUrl(server)));
+        MockEnvironment env = new MockEnvironment()
+                .withProperty("local.server.port", String.valueOf(server.getAddress().getPort()));
+        StaticListableBeanFactory bf = new StaticListableBeanFactory();
+        bf.addBean("generator", new OpenApiDocumentGenerator(new BizModelCollector(), new ApiContractCollector()));
+        ObjectProvider<OpenApiDocumentGenerator> provider = bf.getBeanProvider(OpenApiDocumentGenerator.class);
+        ApiAssetService service = new ApiAssetService(props, env, provider);
+        ApiAssetModels.Overview overview = service.overview();
+        assertEquals(1, overview.getRepos().size());
+        assertEquals("self", overview.getRepos().get(0).getSource());
+        assertEquals("ok", overview.getRepos().get(0).getStatus());
     }
 
     private ApiAssetProperties baseProps() {

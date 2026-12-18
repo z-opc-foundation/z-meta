@@ -59,6 +59,9 @@ public class ApiAssetProperties {
     /** Z-Config 服务地址；留空回退 z.config.server-addr，支持逗号分隔 failover. */
     private String namingServerAddr = "";
 
+    /** 访问 Z-Config 命名接口的内部令牌；留空回退 z.config.internal-token / sso.internal-token. */
+    private String namingInternalToken = "";
+
     /** 命名空间；留空取 z.config.namespace. */
     private String namingNamespace = "";
 
@@ -155,6 +158,14 @@ public class ApiAssetProperties {
 
     public void setNamingServerAddr(String namingServerAddr) {
         this.namingServerAddr = namingServerAddr;
+    }
+
+    public String getNamingInternalToken() {
+        return namingInternalToken;
+    }
+
+    public void setNamingInternalToken(String namingInternalToken) {
+        this.namingInternalToken = namingInternalToken;
     }
 
     public String getNamingNamespace() {

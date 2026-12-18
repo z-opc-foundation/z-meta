@@ -2,6 +2,7 @@ package com.zifang.z.meta.web.asset;
 
 import com.zifang.z.meta.core.openapi.OpenApiDocumentGenerator;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.core.env.Environment;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -41,6 +42,7 @@ import java.util.stream.Collectors;
  * 聚合结果带短 TTL 缓存，支持强制刷新。</p>
  */
 @Service
+@ConditionalOnProperty(prefix = "z.meta.assets", name = "enabled", havingValue = "true", matchIfMissing = true)
 public class ApiAssetService {
 
     private static final List<String> HTTP_METHODS = Arrays.asList(
@@ -153,6 +155,7 @@ public class ApiAssetService {
             self.autoName = false;
             targets.add(self);
             keys.add("self");
+            keys.add(normalizeUrlKey(self.baseUrl));
         }
         for (String entry : props.getRepos()) {
             addExplicitTarget(entry, targets, keys);
@@ -276,8 +279,7 @@ public class ApiAssetService {
         } else {
             t.baseUrl = normalized;
         }
-        String key = t.directSpecUrl != null ? normalized : t.baseUrl;
-        if (keys.add(key)) {
+        if (keys.add(normalizeUrlKey(t.baseUrl))) {
             targets.add(t);
         }
     }
@@ -311,10 +313,7 @@ public class ApiAssetService {
         if (!trim(props.getNamingServicePattern()).isEmpty()) {
             pattern = Pattern.compile(props.getNamingServicePattern().trim());
         }
-        Map<String, Object> resp = restClient.get()
-                .uri(URI.create(addr + "/api/naming/listServices"))
-                .accept(MediaType.APPLICATION_JSON)
-                .retrieve().body(Map.class);
+        Map<String, Object> resp = namingGet(addr + "/api/naming/listServices", null).body(Map.class);
         List<Object> services = dataList(resp);
         String defaultNamespace = !trim(props.getNamingNamespace()).isEmpty()
                 ? props.getNamingNamespace().trim()
@@ -339,10 +338,7 @@ public class ApiAssetService {
                         .queryParam("serviceName", serviceName);
                 if (!group.isEmpty()) b.queryParam("group", group);
                 if (!namespace.isEmpty()) b.queryParam("namespace", namespace);
-                Map<String, Object> instResp = restClient.get()
-                        .uri(b.build().encode().toUri())
-                        .accept(MediaType.APPLICATION_JSON)
-                        .retrieve().body(Map.class);
+                Map<String, Object> instResp = namingGet(null, b.build().encode().toUri()).body(Map.class);
                 List<Object> instances = dataList(instResp);
                 for (Object instObj : instances) {
                     Map<String, Object> inst = mapOf(instObj);
@@ -374,8 +370,37 @@ public class ApiAssetService {
                 continue;
             }
             t.baseUrl = stripTrailingSlash("http://" + str(chosen.get("ip")) + ":" + numberString(chosen.get("port")));
-            if (keys.add(t.baseUrl)) targets.add(t);
+            if (keys.add(normalizeUrlKey(t.baseUrl))) targets.add(t);
         }
+    }
+
+    private RestClient.ResponseSpec namingGet(String url, URI uri) {
+        RestClient.RequestHeadersSpec<?> req = uri == null
+                ? restClient.get().uri(URI.create(url))
+                : restClient.get().uri(uri);
+        String token = namingInternalToken();
+        if (!token.isEmpty()) {
+            req = req.header("X-Z-Internal-Token", token);
+        }
+        return req.accept(MediaType.APPLICATION_JSON).retrieve();
+    }
+
+    private String namingInternalToken() {
+        String token = trim(props.getNamingInternalToken());
+        if (token.isEmpty()) token = trim(environment.getProperty("z.config.internal-token"));
+        if (token.isEmpty()) token = trim(environment.getProperty("base.z.config.internal-token"));
+        if (token.isEmpty()) token = trim(environment.getProperty("sso.internal-token"));
+        if (token.isEmpty()) token = trim(environment.getProperty("base.sso.internal-token"));
+        return token;
+    }
+
+    private static String normalizeUrlKey(String url) {
+        String s = stripTrailingSlash(url);
+        int scheme = s.indexOf("://");
+        if (scheme >= 0) {
+            s = s.substring(0, scheme + 3).toLowerCase() + s.substring(scheme + 3);
+        }
+        return s.toLowerCase();
     }
 
     private ParsedRepo fetchRepo(Target t) {

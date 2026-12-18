@@ -4,6 +4,7 @@ import com.zifang.util.core.meta.Result;
 import com.zifang.z.meta.api.annotation.BizApi;
 import com.zifang.z.meta.web.asset.ApiAssetModels;
 import com.zifang.z.meta.web.asset.ApiAssetService;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -20,6 +21,7 @@ import java.util.List;
  */
 @RestController
 @RequestMapping("/api/meta/assets")
+@ConditionalOnProperty(prefix = "z.meta.assets", name = "enabled", havingValue = "true", matchIfMissing = true)
 public class ApiAssetController {
 
     private final ApiAssetService apiAssetService;
