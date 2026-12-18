@@ -283,4 +283,65 @@ public final class ApiAssetModels {
         public String getDictCode() { return dictCode; }
         public void setDictCode(String dictCode) { this.dictCode = dictCode; }
     }
+
+    /** 历史快照元数据。 */
+    public static class HistoryEntry {
+        private String id;
+        private String generatedAt;
+        private int repoCount;
+        private int endpointCount;
+        private int modelCount;
+        private long createdAt;
+
+        public String getId() { return id; }
+        public void setId(String id) { this.id = id; }
+        public String getGeneratedAt() { return generatedAt; }
+        public void setGeneratedAt(String generatedAt) { this.generatedAt = generatedAt; }
+        public int getRepoCount() { return repoCount; }
+        public void setRepoCount(int repoCount) { this.repoCount = repoCount; }
+        public int getEndpointCount() { return endpointCount; }
+        public void setEndpointCount(int endpointCount) { this.endpointCount = endpointCount; }
+        public int getModelCount() { return modelCount; }
+        public void setModelCount(int modelCount) { this.modelCount = modelCount; }
+        public long getCreatedAt() { return createdAt; }
+        public void setCreatedAt(long createdAt) { this.createdAt = createdAt; }
+    }
+
+    /** 两份历史快照的差异。 */
+    public static class DiffResult {
+        private String fromId = "";
+        private String toId = "";
+        private String fromGeneratedAt = "";
+        private String toGeneratedAt = "";
+        private String message = "";
+        private List<String> addedEndpoints = new ArrayList<>();
+        private List<String> removedEndpoints = new ArrayList<>();
+        private List<String> changedEndpoints = new ArrayList<>();
+        private List<String> addedModels = new ArrayList<>();
+        private List<String> removedModels = new ArrayList<>();
+        private List<String> changedModels = new ArrayList<>();
+
+        public String getFromId() { return fromId; }
+        public void setFromId(String fromId) { this.fromId = fromId; }
+        public String getToId() { return toId; }
+        public void setToId(String toId) { this.toId = toId; }
+        public String getFromGeneratedAt() { return fromGeneratedAt; }
+        public void setFromGeneratedAt(String fromGeneratedAt) { this.fromGeneratedAt = fromGeneratedAt; }
+        public String getToGeneratedAt() { return toGeneratedAt; }
+        public void setToGeneratedAt(String toGeneratedAt) { this.toGeneratedAt = toGeneratedAt; }
+        public String getMessage() { return message; }
+        public void setMessage(String message) { this.message = message; }
+        public List<String> getAddedEndpoints() { return addedEndpoints; }
+        public void setAddedEndpoints(List<String> addedEndpoints) { this.addedEndpoints = addedEndpoints; }
+        public List<String> getRemovedEndpoints() { return removedEndpoints; }
+        public void setRemovedEndpoints(List<String> removedEndpoints) { this.removedEndpoints = removedEndpoints; }
+        public List<String> getChangedEndpoints() { return changedEndpoints; }
+        public void setChangedEndpoints(List<String> changedEndpoints) { this.changedEndpoints = changedEndpoints; }
+        public List<String> getAddedModels() { return addedModels; }
+        public void setAddedModels(List<String> addedModels) { this.addedModels = addedModels; }
+        public List<String> getRemovedModels() { return removedModels; }
+        public void setRemovedModels(List<String> removedModels) { this.removedModels = removedModels; }
+        public List<String> getChangedModels() { return changedModels; }
+        public void setChangedModels(List<String> changedModels) { this.changedModels = changedModels; }
+    }
 }

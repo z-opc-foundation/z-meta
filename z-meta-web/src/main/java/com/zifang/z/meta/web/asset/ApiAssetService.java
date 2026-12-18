@@ -1,5 +1,7 @@
 package com.zifang.z.meta.web.asset;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zifang.z.meta.core.openapi.OpenApiDocumentGenerator;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -13,6 +15,13 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.util.UriComponentsBuilder;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.DirectoryStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
+import java.security.MessageDigest;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -52,8 +61,12 @@ public class ApiAssetService {
     private final Environment environment;
     private final ObjectProvider<OpenApiDocumentGenerator> generatorProvider;
     private final RestClient restClient;
+    private final ObjectMapper objectMapper = new ObjectMapper()
+            .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
 
     private final Object refreshLock = new Object();
+    private final Object historyLock = new Object();
+    private volatile String lastHistorySignature;
     private volatile Snapshot cached;
     private volatile long cachedAt;
 
@@ -134,6 +147,7 @@ public class ApiAssetService {
             Snapshot fresh = buildSnapshot();
             cached = fresh;
             cachedAt = System.currentTimeMillis();
+            persistSnapshot(fresh);
             return fresh;
         }
     }
@@ -168,6 +182,7 @@ public class ApiAssetService {
 
         List<ParsedRepo> parsed = targets.parallelStream()
                 .map(this::fetchRepo)
+                .flatMap(List::stream)
                 .collect(Collectors.toList());
 
         List<ApiAssetModels.RepoAsset> repos = new ArrayList<>();
@@ -369,7 +384,7 @@ public class ApiAssetService {
                 if (keys.add(key)) targets.add(t);
                 continue;
             }
-            t.baseUrl = stripTrailingSlash("http://" + str(chosen.get("ip")) + ":" + numberString(chosen.get("port")));
+            t.baseUrl = namingBaseUrl(chosen);
             if (keys.add(normalizeUrlKey(t.baseUrl))) targets.add(t);
         }
     }
@@ -403,7 +418,31 @@ public class ApiAssetService {
         return s.toLowerCase();
     }
 
-    private ParsedRepo fetchRepo(Target t) {
+    private String namingBaseUrl(Map<String, Object> inst) {
+        Map<String, Object> meta = mapOf(inst.get("metadata"));
+        for (String key : new String[]{"baseUrl", "base-url", "url", "address"}) {
+            String direct = stripTrailingSlash(str(meta.get(key)));
+            if (direct.startsWith("http://") || direct.startsWith("https://")) {
+                return direct;
+            }
+        }
+        String scheme = trim(str(meta.get("scheme")));
+        if (scheme.isEmpty()) scheme = trim(str(meta.get("protocol")));
+        if (scheme.isEmpty() && (bool(meta.get("secure")) || bool(meta.get("ssl")))) {
+            scheme = "https";
+        }
+        if (scheme.isEmpty()) scheme = trim(props.getNamingScheme());
+        if (scheme.isEmpty()) scheme = "http";
+        String contextPath = trim(str(meta.get("contextPath")));
+        if (contextPath.isEmpty()) contextPath = trim(str(meta.get("context-path")));
+        if (contextPath.isEmpty()) contextPath = trim(props.getNamingContextPath());
+        if (!contextPath.isEmpty() && !contextPath.startsWith("/")) contextPath = "/" + contextPath;
+        contextPath = stripTrailingSlash(contextPath);
+        if ("/".equals(contextPath)) contextPath = "";
+        return scheme + "://" + str(inst.get("ip")).trim() + ":" + numberString(inst.get("port")) + contextPath;
+    }
+
+    private List<ParsedRepo> fetchRepo(Target t) {
         long start = System.nanoTime();
         ApiAssetModels.RepoAsset r = new ApiAssetModels.RepoAsset();
         r.setName(t.name);
@@ -416,7 +455,7 @@ public class ApiAssetService {
             r.setStatus("error");
             r.setError(t.preError);
             r.setLatencyMs((System.nanoTime() - start) / 1_000_000);
-            return pr;
+            return Collections.singletonList(pr);
         }
         try {
             Map<String, Object> spec;
@@ -434,15 +473,20 @@ public class ApiAssetService {
                 }
             }
             if (spec == null) throw new IllegalStateException("返回空文档");
-            parseSpec(t, spec, pr, r);
-            r.setStatus("ok");
-            r.setError("");
+            List<ParsedRepo> parsed = parseSpec(t, spec, pr, r);
+            long latencyMs = (System.nanoTime() - start) / 1_000_000;
+            for (ParsedRepo p : parsed) {
+                p.repo.setStatus("ok");
+                p.repo.setError("");
+                p.repo.setLatencyMs(latencyMs);
+            }
+            return parsed;
         } catch (Exception e) {
             r.setStatus("error");
             r.setError(shortError(e));
+            r.setLatencyMs((System.nanoTime() - start) / 1_000_000);
+            return Collections.singletonList(pr);
         }
-        r.setLatencyMs((System.nanoTime() - start) / 1_000_000);
-        return pr;
     }
 
     private Map<String, Object> fetchSpecWithFallback(Target t) {
@@ -506,7 +550,7 @@ public class ApiAssetService {
         }
     }
 
-    private void parseSpec(Target t, Map<String, Object> spec, ParsedRepo pr, ApiAssetModels.RepoAsset r) {
+    private List<ParsedRepo> parseSpec(Target t, Map<String, Object> spec, ParsedRepo basePr, ApiAssetModels.RepoAsset r) {
         Map<String, Object> info = mapOf(spec.get("info"));
         r.setTitle(str(info.get("title")));
         if (r.getVersion() == null || r.getVersion().isEmpty()) {
@@ -518,10 +562,10 @@ public class ApiAssetService {
         }
         r.setOpenapi(openapi);
 
+        boolean split = t.self && props.isSplitSelfByModule();
+        Map<String, ParsedRepo> groups = new LinkedHashMap<>();
         Map<String, String> methodMeta = methodMeta(spec);
         Map<String, Boolean> idempotentMeta = methodIdempotent(spec);
-        Set<String> repoPaths = new HashSet<>();
-        Set<String> repoTags = new HashSet<>();
 
         Map<String, Object> paths = mapOf(spec.get("paths"));
         for (Map.Entry<String, Object> pe : paths.entrySet()) {
@@ -530,19 +574,21 @@ public class ApiAssetService {
             for (String m : HTTP_METHODS) {
                 if (!item.containsKey(m)) continue;
                 Map<String, Object> op = mapOf(item.get(m));
+                List<String> tags = stringList(op.get("tags"));
+                String repoName = split
+                        ? classifyEndpoint(tags, str(op.get("operationId")), t.name)
+                        : r.getName();
+                ParsedRepo pr = split ? group(groups, t, r, repoName) : basePr;
+                if (tags.isEmpty()) tags.add("default");
                 ApiAssetModels.EndpointAsset e = new ApiAssetModels.EndpointAsset();
-                e.setRepo(r.getName());
-                e.setBaseUrl(r.getBaseUrl());
+                e.setRepo(pr.repo.getName());
+                e.setBaseUrl(pr.repo.getBaseUrl());
                 e.setMethod(m.toUpperCase());
                 e.setPath(path);
                 e.setSummary(str(op.get("summary")));
                 e.setDescription(str(op.get("description")));
                 e.setOperationId(str(op.get("operationId")));
-                List<String> tags = stringList(op.get("tags"));
-                if (tags.isEmpty()) tags.add("default");
                 e.setTags(tags);
-                repoPaths.add(path);
-                repoTags.addAll(tags);
                 String key = e.getMethod() + " " + path;
                 String opType = str(op.get("x-operation"));
                 if (opType.isEmpty()) {
@@ -565,25 +611,158 @@ public class ApiAssetService {
         if (schemas.isEmpty()) schemas = mapOf(spec.get("definitions"));
         if (!schemas.isEmpty()) {
             for (Map.Entry<String, Object> se : schemas.entrySet()) {
-                pr.models.add(parseSchemaModel(r.getName(), se.getKey(), mapOf(se.getValue())));
+                Map<String, Object> schema = mapOf(se.getValue());
+                String repoName = split
+                        ? classifyModel(schema.get("x-module"), schema.get("x-className"), t.name)
+                        : r.getName();
+                ParsedRepo pr = split ? group(groups, t, r, repoName) : basePr;
+                pr.models.add(parseSchemaModel(pr.repo.getName(), se.getKey(), schema));
             }
         } else {
             for (Object om : listOf(spec.get("x-models"))) {
-                pr.models.add(parseXModel(r.getName(), mapOf(om)));
+                Map<String, Object> raw = mapOf(om);
+                String repoName = split
+                        ? classifyModel(raw.get("module"), raw.get("className"), t.name)
+                        : r.getName();
+                ParsedRepo pr = split ? group(groups, t, r, repoName) : basePr;
+                pr.models.add(parseXModel(pr.repo.getName(), raw));
             }
         }
 
-        r.setEndpointCount(pr.endpoints.size());
-        r.setPathCount(repoPaths.size());
-        r.setModelCount(pr.models.size());
-        r.setTagCount(repoTags.size());
-        r.setCauseCount(listOf(spec.get("x-causes")).size());
-        Object xMethods = spec.get("x-methods");
-        if (xMethods instanceof Map) {
-            r.setBizMethodCount(((Map<?, ?>) xMethods).size());
-        } else if (xMethods instanceof List) {
-            r.setBizMethodCount(((List<?>) xMethods).size());
+        List<Object> causes = listOf(spec.get("x-causes"));
+        if (split) {
+            for (Object cv : causes) {
+                Map<String, Object> cm = mapOf(cv);
+                String repoName = classifySource(str(cm.get("source")), t.name);
+                ParsedRepo gp = group(groups, t, r, repoName);
+                gp.repo.setCauseCount(gp.repo.getCauseCount() + 1);
+            }
+        } else {
+            r.setCauseCount(causes.size());
         }
+        List<Object> xMethodItems = xMethodItems(spec);
+        if (split) {
+            for (Object mv : xMethodItems) {
+                Map<String, Object> mm = mapOf(mv);
+                String repoName = classifyMethod(mm, t.name);
+                ParsedRepo gp = group(groups, t, r, repoName);
+                gp.repo.setBizMethodCount(gp.repo.getBizMethodCount() + 1);
+            }
+        } else {
+            r.setBizMethodCount(xMethodItems.size());
+        }
+
+        if (!split || groups.isEmpty()) {
+            finalizeParsedRepo(basePr);
+            return Collections.singletonList(basePr);
+        }
+        List<ParsedRepo> out = new ArrayList<>(groups.values());
+        for (ParsedRepo gp : out) {
+            finalizeParsedRepo(gp);
+        }
+        return out;
+    }
+
+    private ParsedRepo group(Map<String, ParsedRepo> groups, Target t, ApiAssetModels.RepoAsset base, String name) {
+        return groups.computeIfAbsent(name, n -> {
+            ApiAssetModels.RepoAsset r = new ApiAssetModels.RepoAsset();
+            r.setName(n);
+            r.setBaseUrl(base.getBaseUrl());
+            r.setSource(t.source);
+            r.setStatus("ok");
+            r.setError("");
+            r.setTitle(base.getTitle());
+            r.setVersion(base.getVersion());
+            r.setOpenapi(base.getOpenapi());
+            r.setSpecUrl(base.getSpecUrl());
+            r.setFetchedAt(base.getFetchedAt());
+            return new ParsedRepo(r);
+        });
+    }
+
+    private void finalizeParsedRepo(ParsedRepo pr) {
+        Set<String> paths = new HashSet<>();
+        Set<String> tags = new HashSet<>();
+        for (ApiAssetModels.EndpointAsset e : pr.endpoints) {
+            paths.add(e.getPath());
+            if (e.getTags() != null) tags.addAll(e.getTags());
+        }
+        pr.repo.setEndpointCount(pr.endpoints.size());
+        pr.repo.setPathCount(paths.size());
+        pr.repo.setModelCount(pr.models.size());
+        pr.repo.setTagCount(tags.size());
+    }
+
+    private String classifyEndpoint(List<String> tags, String operationId, String fallback) {
+        for (String tag : tags) {
+            String t = trim(tag);
+            if (t.matches("z-[a-z0-9-]+")) return t;
+        }
+        String fromClass = repoFromClass(operationId);
+        if (!fromClass.isEmpty()) return fromClass;
+        for (String tag : tags) {
+            String t = trim(tag);
+            if (t.matches("[A-Za-z][A-Za-z0-9_-]*")) return t;
+        }
+        return fallback;
+    }
+
+    private String classifyModel(Object module, Object className, String fallback) {
+        String mod = trim(str(module));
+        if (!mod.isEmpty() && mod.matches("[a-z0-9-]+")) {
+            return mod.startsWith("z-") ? mod : "z-" + mod;
+        }
+        if (mod.matches("z-[a-z0-9-]+")) return mod;
+        String fromClass = repoFromClass(str(className));
+        if (!fromClass.isEmpty()) return fromClass;
+        return fallback;
+    }
+
+    private String classifySource(String source, String fallback) {
+        String fromClass = repoFromClass(source);
+        return fromClass.isEmpty() ? fallback : fromClass;
+    }
+
+    private String classifyMethod(Map<String, Object> method, String fallback) {
+        Map<String, Object> api = mapOf(method.get("api"));
+        String fromTags = "";
+        for (Object tv : listOf(api.get("tags"))) {
+            String tag = trim(str(tv));
+            if (tag.matches("z-[a-z0-9-]+")) {
+                fromTags = tag;
+                break;
+            }
+        }
+        String cls = str(method.get("declaring_class"));
+        if (cls.isEmpty()) cls = str(api.get("declaring_class"));
+        String fromClass = repoFromClass(cls);
+        if (!fromClass.isEmpty()) return fromClass;
+        String mod = trim(str(method.get("module")));
+        if (!mod.isEmpty() && mod.matches("[a-z0-9-]+")) {
+            return mod.startsWith("z-") ? mod : "z-" + mod;
+        }
+        if (!fromTags.isEmpty()) return fromTags;
+        return fallback;
+    }
+
+    private String repoFromClass(String declaration) {
+        String s = trim(declaration);
+        if (s.isEmpty()) return "";
+        int hash = s.indexOf('#');
+        if (hash > 0) s = s.substring(0, hash);
+        String[] parts = s.split("\\.");
+        if (parts.length < 3 || !"com".equals(parts[0]) || !"zifang".equals(parts[1])) {
+            return "";
+        }
+        String segment;
+        if ("z".equals(parts[2]) && parts.length >= 4) {
+            segment = parts[3];
+        } else {
+            segment = parts[2];
+        }
+        segment = segment.toLowerCase().replace('_', '-');
+        if (segment.isEmpty() || !segment.matches("[a-z0-9-]+")) return "";
+        return segment.startsWith("z-") ? segment : "z-" + segment;
     }
 
     private ApiAssetModels.ModelAsset parseSchemaModel(String repo, String code, Map<String, Object> schema) {
@@ -701,6 +880,329 @@ public class ApiAssetService {
         String port = trim(environment.getProperty("local.server.port"));
         if (port.isEmpty()) port = trim(environment.getProperty("server.port"));
         return port.isEmpty() ? "local" : "http://127.0.0.1:" + port;
+    }
+
+    public List<ApiAssetModels.HistoryEntry> history() {
+        List<ApiAssetModels.HistoryEntry> out = new ArrayList<>();
+        if (!props.isHistoryEnabled()) return out;
+        Path dir = historyDir();
+        if (!Files.isDirectory(dir)) return out;
+        synchronized (historyLock) {
+            try (DirectoryStream<Path> stream = Files.newDirectoryStream(dir, "snapshot-*.meta.json")) {
+                for (Path file : stream) {
+                    try {
+                        ApiAssetModels.HistoryEntry entry = objectMapper.readValue(file.toFile(),
+                                ApiAssetModels.HistoryEntry.class);
+                        if (entry != null && entry.getId() != null) out.add(entry);
+                    } catch (Exception ignored) {
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        out.sort(Comparator.comparingLong(ApiAssetModels.HistoryEntry::getCreatedAt).reversed());
+        return out;
+    }
+
+    public ApiAssetModels.DiffResult diff(String fromId, String toId) {
+        ApiAssetModels.DiffResult diff = new ApiAssetModels.DiffResult();
+        List<ApiAssetModels.HistoryEntry> entries = history();
+        if (entries.isEmpty()) {
+            diff.setMessage("暂无历史快照（z.meta.assets.history-enabled 未开启或无快照）");
+            return diff;
+        }
+        String to = safeId(toId);
+        String from = safeId(fromId);
+        if (to.isEmpty()) to = entries.get(0).getId();
+        ApiAssetModels.HistoryEntry toEntry = findHistory(entries, to);
+        if (toEntry == null) {
+            diff.setMessage("未找到目标快照：" + to);
+            return diff;
+        }
+        if (from.isEmpty()) {
+            int idx = entries.indexOf(toEntry);
+            if (idx + 1 < entries.size()) from = entries.get(idx + 1).getId();
+        }
+        if (from.isEmpty()) {
+            diff.setMessage("需要至少两份不同的历史快照才能对比");
+            diff.setToId(to);
+            diff.setToGeneratedAt(toEntry.getGeneratedAt());
+            return diff;
+        }
+        if (from.equals(to)) {
+            diff.setMessage("源快照与目标快照相同");
+            diff.setFromId(from);
+            diff.setToId(to);
+            return diff;
+        }
+        ApiAssetModels.HistoryEntry fromEntry = findHistory(entries, from);
+        if (fromEntry == null) {
+            diff.setMessage("未找到源快照：" + from);
+            return diff;
+        }
+        StoredSnapshot a = loadStored(from);
+        StoredSnapshot b = loadStored(to);
+        if (a == null || b == null) {
+            diff.setMessage("历史快照文件缺失或损坏");
+            return diff;
+        }
+        diff.setFromId(from);
+        diff.setToId(to);
+        diff.setFromGeneratedAt(fromEntry.getGeneratedAt());
+        diff.setToGeneratedAt(toEntry.getGeneratedAt());
+
+        Map<String, ApiAssetModels.EndpointAsset> aEp = new LinkedHashMap<>();
+        Map<String, String> aEpSig = new LinkedHashMap<>();
+        if (a.getEndpoints() != null) {
+            for (ApiAssetModels.EndpointAsset e : a.getEndpoints()) {
+                String key = endpointKey(e);
+                aEp.put(key, e);
+                aEpSig.put(key, endpointFingerprint(e));
+            }
+        }
+        Map<String, ApiAssetModels.EndpointAsset> bEp = new LinkedHashMap<>();
+        Map<String, String> bEpSig = new LinkedHashMap<>();
+        if (b.getEndpoints() != null) {
+            for (ApiAssetModels.EndpointAsset e : b.getEndpoints()) {
+                String key = endpointKey(e);
+                bEp.put(key, e);
+                bEpSig.put(key, endpointFingerprint(e));
+            }
+        }
+        for (String key : bEp.keySet()) {
+            if (!aEp.containsKey(key)) diff.getAddedEndpoints().add(key);
+            else if (!bEpSig.get(key).equals(aEpSig.get(key))) diff.getChangedEndpoints().add(key);
+        }
+        for (String key : aEp.keySet()) {
+            if (!bEp.containsKey(key)) diff.getRemovedEndpoints().add(key);
+        }
+
+        Map<String, String> aModelSig = new LinkedHashMap<>();
+        if (a.getModels() != null) {
+            for (ApiAssetModels.ModelAsset m : a.getModels()) aModelSig.put(modelKey(m), modelFingerprint(m));
+        }
+        Map<String, String> bModelSig = new LinkedHashMap<>();
+        if (b.getModels() != null) {
+            for (ApiAssetModels.ModelAsset m : b.getModels()) bModelSig.put(modelKey(m), modelFingerprint(m));
+        }
+        for (String key : bModelSig.keySet()) {
+            if (!aModelSig.containsKey(key)) diff.getAddedModels().add(key);
+            else if (!bModelSig.get(key).equals(aModelSig.get(key))) diff.getChangedModels().add(key);
+        }
+        for (String key : aModelSig.keySet()) {
+            if (!bModelSig.containsKey(key)) diff.getRemovedModels().add(key);
+        }
+        Collections.sort(diff.getAddedEndpoints());
+        Collections.sort(diff.getRemovedEndpoints());
+        Collections.sort(diff.getChangedEndpoints());
+        Collections.sort(diff.getAddedModels());
+        Collections.sort(diff.getRemovedModels());
+        Collections.sort(diff.getChangedModels());
+        return diff;
+    }
+
+    public Map<String, Object> export() {
+        Snapshot s = snapshot(false);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("exportedAt", Instant.now().toString());
+        out.put("overview", s.overview);
+        out.put("endpoints", s.endpoints);
+        out.put("models", s.models);
+        return out;
+    }
+
+    private ApiAssetModels.HistoryEntry findHistory(List<ApiAssetModels.HistoryEntry> entries, String id) {
+        for (ApiAssetModels.HistoryEntry e : entries) {
+            if (id.equals(e.getId())) return e;
+        }
+        return null;
+    }
+
+    private String safeId(String id) {
+        String s = trim(id);
+        return s.matches("[0-9A-Za-z_-]+") ? s : "";
+    }
+
+    private Path historyDir() {
+        String configured = trim(props.getHistoryDir());
+        if (!configured.isEmpty()) return Paths.get(configured);
+        return Paths.get(System.getProperty("java.io.tmpdir"), "z-meta-asset-history");
+    }
+
+    private void persistSnapshot(Snapshot snapshot) {
+        if (!props.isHistoryEnabled()) return;
+        String signature = snapshotSignature(snapshot);
+        synchronized (historyLock) {
+            try {
+                Path dir = historyDir();
+                Files.createDirectories(dir);
+                if (lastHistorySignature == null) {
+                    lastHistorySignature = latestStoredSignature(dir);
+                }
+                if (signature.equals(lastHistorySignature)) return;
+                long now = System.currentTimeMillis();
+                String id = String.valueOf(now);
+                while (Files.exists(dir.resolve("snapshot-" + id + ".json"))) {
+                    now++;
+                    id = String.valueOf(now);
+                }
+                StoredSnapshot stored = new StoredSnapshot();
+                stored.setId(id);
+                stored.setOverview(snapshot.overview);
+                stored.setEndpoints(snapshot.endpoints);
+                stored.setModels(snapshot.models);
+                stored.setSignature(signature);
+                writeAtomic(dir.resolve("snapshot-" + id + ".json"), stored);
+
+                ApiAssetModels.HistoryEntry meta = new ApiAssetModels.HistoryEntry();
+                meta.setId(id);
+                meta.setGeneratedAt(snapshot.overview.getGeneratedAt());
+                meta.setCreatedAt(now);
+                meta.setRepoCount(snapshot.overview.getSummary().getRepoCount());
+                meta.setEndpointCount(snapshot.overview.getSummary().getEndpointCount());
+                meta.setModelCount(snapshot.overview.getSummary().getModelCount());
+                writeAtomic(dir.resolve("snapshot-" + id + ".meta.json"), meta);
+                lastHistorySignature = signature;
+                pruneHistory(dir);
+            } catch (Exception ignored) {
+                // 历史快照属于旁路能力，落盘失败不影响资产实时归纳
+            }
+        }
+    }
+
+    private void writeAtomic(Path target, Object value) throws Exception {
+        Path tmp = target.resolveSibling(target.getFileName() + ".tmp");
+        objectMapper.writerWithDefaultPrettyPrinter().writeValue(tmp.toFile(), value);
+        Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+    }
+
+    private void pruneHistory(Path dir) {
+        int limit = Math.max(1, props.getHistoryLimit());
+        List<Path> metas = new ArrayList<>();
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(dir, "snapshot-*.meta.json")) {
+            for (Path p : stream) metas.add(p);
+        } catch (Exception e) {
+            return;
+        }
+        metas.sort(Comparator.comparing((Path p) -> p.getFileName().toString()).reversed());
+        for (int i = limit; i < metas.size(); i++) {
+            Path meta = metas.get(i);
+            String fname = meta.getFileName().toString();
+            String id = fname.substring("snapshot-".length(), fname.length() - ".meta.json".length());
+            try {
+                Files.deleteIfExists(meta);
+                Files.deleteIfExists(dir.resolve("snapshot-" + id + ".json"));
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private String latestStoredSignature(Path dir) {
+        try (DirectoryStream<Path> stream = Files.newDirectoryStream(dir, "snapshot-*.json")) {
+            Path latest = null;
+            for (Path p : stream) {
+                String n = p.getFileName().toString();
+                if (n.endsWith(".meta.json")) continue;
+                if (latest == null || n.compareTo(latest.getFileName().toString()) > 0) latest = p;
+            }
+            if (latest == null) return null;
+            StoredSnapshot stored = objectMapper.readValue(latest.toFile(), StoredSnapshot.class);
+            return stored.getSignature();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private StoredSnapshot loadStored(String id) {
+        if (!id.matches("[0-9A-Za-z_-]+")) return null;
+        Path file = historyDir().resolve("snapshot-" + id + ".json");
+        if (!Files.isRegularFile(file)) return null;
+        synchronized (historyLock) {
+            try {
+                return objectMapper.readValue(file.toFile(), StoredSnapshot.class);
+            } catch (Exception e) {
+                return null;
+            }
+        }
+    }
+
+    private String snapshotSignature(Snapshot s) {
+        StringBuilder sb = new StringBuilder();
+        if (s.overview != null && s.overview.getRepos() != null) {
+            for (ApiAssetModels.RepoAsset r : s.overview.getRepos()) {
+                sb.append("R|").append(r.getName()).append('|').append(r.getStatus()).append('|')
+                        .append(nullToEmpty(r.getVersion())).append('|').append(nullToEmpty(r.getGitCommit()))
+                        .append('|').append(r.getEndpointCount()).append('|').append(r.getModelCount())
+                        .append('|').append(r.getCauseCount()).append('|').append(r.getBizMethodCount()).append('\n');
+            }
+        }
+        for (ApiAssetModels.EndpointAsset e : s.endpoints) {
+            sb.append("E|").append(endpointKey(e)).append('|').append(endpointFingerprint(e)).append('\n');
+        }
+        for (ApiAssetModels.ModelAsset m : s.models) {
+            sb.append("M|").append(modelKey(m)).append('|').append(modelFingerprint(m)).append('\n');
+        }
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(sb.toString().getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder();
+            for (byte b : digest) hex.append(String.format("%02x", b));
+            return hex.toString();
+        } catch (Exception e) {
+            return sb.toString().hashCode() + "";
+        }
+    }
+
+    private String endpointKey(ApiAssetModels.EndpointAsset e) {
+        return nullToEmpty(e.getRepo()) + " " + nullToEmpty(e.getMethod()) + " " + nullToEmpty(e.getPath());
+    }
+
+    private String endpointFingerprint(ApiAssetModels.EndpointAsset e) {
+        List<String> tags = e.getTags() == null ? Collections.emptyList() : e.getTags();
+        return nullToEmpty(e.getSummary()) + "|" + nullToEmpty(e.getDescription()) + "|"
+                + nullToEmpty(e.getOperationType()) + "|" + e.isDeprecated() + "|"
+                + e.getIdempotent() + "|" + e.getParameterCount() + "|" + e.isHasRequestBody() + "|"
+                + String.join(",", tags);
+    }
+
+    private String modelKey(ApiAssetModels.ModelAsset m) {
+        return nullToEmpty(m.getRepo()) + " " + nullToEmpty(m.getCode());
+    }
+
+    private String modelFingerprint(ApiAssetModels.ModelAsset m) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(nullToEmpty(m.getName())).append('|').append(nullToEmpty(m.getModule())).append('|')
+                .append(nullToEmpty(m.getDescription())).append('|').append(m.getFieldCount());
+        if (m.getFields() != null) {
+            for (ApiAssetModels.ModelFieldAsset f : m.getFields()) {
+                sb.append('|').append(nullToEmpty(f.getFieldName())).append(':').append(nullToEmpty(f.getType()))
+                        .append(':').append(nullToEmpty(f.getRefModel())).append(':').append(nullToEmpty(f.getDictCode()));
+            }
+        }
+        return sb.toString();
+    }
+
+    public static final class StoredSnapshot {
+        private String id;
+        private String signature;
+        private ApiAssetModels.Overview overview;
+        private List<ApiAssetModels.EndpointAsset> endpoints = new ArrayList<>();
+        private List<ApiAssetModels.ModelAsset> models = new ArrayList<>();
+
+        public String getId() { return id; }
+        public void setId(String id) { this.id = id; }
+        public String getSignature() { return signature; }
+        public void setSignature(String signature) { this.signature = signature; }
+        public ApiAssetModels.Overview getOverview() { return overview; }
+        public void setOverview(ApiAssetModels.Overview overview) { this.overview = overview; }
+        public List<ApiAssetModels.EndpointAsset> getEndpoints() { return endpoints; }
+        public void setEndpoints(List<ApiAssetModels.EndpointAsset> endpoints) {
+            this.endpoints = endpoints == null ? new ArrayList<>() : endpoints;
+        }
+        public List<ApiAssetModels.ModelAsset> getModels() { return models; }
+        public void setModels(List<ApiAssetModels.ModelAsset> models) {
+            this.models = models == null ? new ArrayList<>() : models;
+        }
     }
 
     // ---------- helpers ----------

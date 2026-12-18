@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.Map;
 
 /**
  * 跨仓 OpenAPI 资产归纳控制器。
@@ -95,5 +96,42 @@ public class ApiAssetController {
     @BizApi(summary = "强制刷新跨仓资产快照", description = "强制刷新资产快照（忽略 TTL 缓存重新感知各仓）。", tags = { "z-meta" })
     public Result<ApiAssetModels.Overview> refresh() {
         return Result.success(apiAssetService.refresh());
+    }
+
+    /**
+     * 历史快照列表（最新在前）。
+     *
+     * @return 快照元数据列表
+     */
+    @GetMapping("/history")
+    @BizApi(summary = "跨仓资产历史快照列表", description = "列出持久化的历史资产快照元数据（最新在前）。", tags = { "z-meta" })
+    public Result<List<ApiAssetModels.HistoryEntry>> history() {
+        return Result.success(apiAssetService.history());
+    }
+
+    /**
+     * 对比两份历史快照；不传参数时对比最新一份与它的上一份。
+     *
+     * @param from 源快照 ID（可选）
+     * @param to   目标快照 ID（可选）
+     * @return 接口与模型差异
+     */
+    @GetMapping("/diff")
+    @BizApi(summary = "跨仓资产快照差异", description = "对比两份历史快照的接口与模型差异；缺省对比最新两份。", tags = { "z-meta" })
+    public Result<ApiAssetModels.DiffResult> diff(
+            @RequestParam(required = false) String from,
+            @RequestParam(required = false) String to) {
+        return Result.success(apiAssetService.diff(from, to));
+    }
+
+    /**
+     * 导出当前资产快照（总览 + 接口 + 模型）。
+     *
+     * @return 可下载的完整 JSON 快照
+     */
+    @GetMapping("/export")
+    @BizApi(summary = "导出跨仓资产快照", description = "导出当前资产总览、接口与模型全量 JSON。", tags = { "z-meta" })
+    public Result<Map<String, Object>> export() {
+        return Result.success(apiAssetService.export());
     }
 }

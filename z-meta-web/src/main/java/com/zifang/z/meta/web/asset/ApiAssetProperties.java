@@ -50,6 +50,9 @@ public class ApiAssetProperties {
     /** 是否纳入本进程自产的 OpenAPI 文档. */
     private boolean includeSelf = true;
 
+    /** 本进程自产文档是否按标签/包名拆分为各模块仓库条目（否则合并为单仓）. */
+    private boolean splitSelfByModule = true;
+
     /** 本进程在资产台账里的显示名；留空取 z.repo.name / spring.application.name. */
     private String selfName = "";
 
@@ -70,6 +73,21 @@ public class ApiAssetProperties {
 
     /** 可选服务名正则过滤；留空纳入全部已注册服务. */
     private String namingServicePattern = "";
+
+    /** 命名实例默认协议（元数据未指定 scheme/secure 时使用）. */
+    private String namingScheme = "http";
+
+    /** 命名实例默认上下文路径（元数据未指定 contextPath 时使用）. */
+    private String namingContextPath = "";
+
+    /** 是否持久化资产快照供历史查看与对比. */
+    private boolean historyEnabled = true;
+
+    /** 快照存储目录；留空使用 ${java.io.tmpdir}/z-meta-asset-history. */
+    private String historyDir = "";
+
+    /** 保留的历史快照数量. */
+    private int historyLimit = 30;
 
     /** 聚合快照缓存时间（秒）. */
     private int cacheTtlSeconds = 30;
@@ -144,6 +162,14 @@ public class ApiAssetProperties {
         this.selfName = selfName;
     }
 
+    public boolean isSplitSelfByModule() {
+        return splitSelfByModule;
+    }
+
+    public void setSplitSelfByModule(boolean splitSelfByModule) {
+        this.splitSelfByModule = splitSelfByModule;
+    }
+
     public boolean isNamingEnabled() {
         return namingEnabled;
     }
@@ -190,6 +216,46 @@ public class ApiAssetProperties {
 
     public void setNamingServicePattern(String namingServicePattern) {
         this.namingServicePattern = namingServicePattern;
+    }
+
+    public String getNamingScheme() {
+        return namingScheme;
+    }
+
+    public void setNamingScheme(String namingScheme) {
+        this.namingScheme = namingScheme;
+    }
+
+    public String getNamingContextPath() {
+        return namingContextPath;
+    }
+
+    public void setNamingContextPath(String namingContextPath) {
+        this.namingContextPath = namingContextPath;
+    }
+
+    public boolean isHistoryEnabled() {
+        return historyEnabled;
+    }
+
+    public void setHistoryEnabled(boolean historyEnabled) {
+        this.historyEnabled = historyEnabled;
+    }
+
+    public String getHistoryDir() {
+        return historyDir;
+    }
+
+    public void setHistoryDir(String historyDir) {
+        this.historyDir = historyDir;
+    }
+
+    public int getHistoryLimit() {
+        return historyLimit;
+    }
+
+    public void setHistoryLimit(int historyLimit) {
+        this.historyLimit = historyLimit;
     }
 
     public int getCacheTtlSeconds() {

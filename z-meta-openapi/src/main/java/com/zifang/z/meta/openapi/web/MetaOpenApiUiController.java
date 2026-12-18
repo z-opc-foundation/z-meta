@@ -3,7 +3,9 @@ package com.zifang.z.meta.openapi.web;
 import com.zifang.util.core.meta.Result;
 import com.zifang.z.meta.api.annotation.BizApi;
 import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.util.ClassUtils;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -32,6 +34,9 @@ import java.util.Map;
 public class MetaOpenApiUiController {
 
     private static final String RESOURCE_ROOT = "META-INF/meta-openapi-ui/";
+
+    @Value("${z.meta.assets.enabled:true}")
+    private boolean assetsEnabled = true;
 
     /**
      * UI 页面。
@@ -69,6 +74,9 @@ public class MetaOpenApiUiController {
         cfg.put("specUrl", ctx + "/api/meta/openapi.json");
         cfg.put("title", "z-meta 元数据 API 文档");
         cfg.put("uiBase", ctx + "/api/meta/openapi-ui");
+        boolean assetControllerPresent = ClassUtils.isPresent(
+                "com.zifang.z.meta.web.api.ApiAssetController", getClass().getClassLoader());
+        cfg.put("assetsEnabled", assetsEnabled && assetControllerPresent);
         return Result.success(cfg);
     }
 

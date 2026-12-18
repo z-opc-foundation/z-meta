@@ -16,8 +16,14 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Comparator;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -214,6 +220,152 @@ class ApiAssetServiceTest {
         assertEquals("ok", overview.getRepos().get(0).getStatus());
     }
 
+
+    @Test
+    @DisplayName("命名实例 metadata 的 baseUrl/contextPath 被用于拼装目标地址")
+    void namingMetadataBaseUrlIsUsed() throws Exception {
+        HttpServer server = startServer(exchange -> {
+            String path = exchange.getRequestURI().getPath();
+            if ("/api/naming/listServices".equals(path)) {
+                respond(exchange, 200, "{\"code\":200,\"success\":true,\"data\":[{\"serviceName\":\"z-meta-demo\"}]}");
+            } else if ("/api/naming/getAllInstances".equals(path)) {
+                int localPort = exchange.getLocalAddress().getPort();
+                respond(exchange, 200, "{\"code\":200,\"success\":true,\"data\":[{\"serviceName\":\"z-meta-demo\",\"ip\":\"10.9.9.9\",\"port\":1,"
+                        + "\"metadata\":{\"baseUrl\":\"http://127.0.0.1:" + localPort + "\"}}]}");
+            } else if ("/api/meta/openapi.json".equals(path)) {
+                respond(exchange, 200, "{\"openapi\":\"3.1.0\",\"info\":{\"title\":\"元数据服务\",\"version\":\"1.0\"},"
+                        + "\"paths\":{\"/ping\":{\"get\":{\"summary\":\"ping\",\"responses\":{\"200\":{\"description\":\"ok\"}}}}}}");
+            } else {
+                respond(exchange, 404, "{}");
+            }
+        });
+        ApiAssetProperties props = baseProps();
+        props.setNamingEnabled(true);
+        props.setNamingServerAddr("127.0.0.1:" + server.getAddress().getPort());
+        ApiAssetService service = new ApiAssetService(props, new MockEnvironment(), null);
+        ApiAssetModels.Overview overview = service.overview();
+        assertEquals(1, overview.getRepos().size());
+        assertEquals("z-meta-demo", overview.getRepos().get(0).getName());
+        assertEquals(baseUrl(server), overview.getRepos().get(0).getBaseUrl());
+        assertEquals("ok", overview.getRepos().get(0).getStatus());
+    }
+
+    @Test
+    @DisplayName("本进程自产文档按标签/包名拆分为模块仓库条目")
+    void selfSpecIsSplitByModule() {
+        OpenApiDocumentGenerator generator = new OpenApiDocumentGenerator(new BizModelCollector(), new ApiContractCollector()) {
+            @Override
+            public Map<String, Object> generate() {
+                Map<String, Object> doc = new LinkedHashMap<>();
+                doc.put("openapi", "3.1.0");
+                doc.put("info", Map.of("title", "聚合文档", "version", "1.0"));
+                Map<String, Object> paths = new LinkedHashMap<>();
+                Map<String, Object> metaOp = new LinkedHashMap<>();
+                metaOp.put("summary", "meta");
+                metaOp.put("tags", List.of("z-meta"));
+                metaOp.put("operationId", "com.zifang.z.meta.web.ApiAssetController#overview");
+                metaOp.put("responses", Map.of("200", Map.of("description", "ok")));
+                paths.put("/api/meta/x", Map.of("get", metaOp));
+                Map<String, Object> qaOp = new LinkedHashMap<>();
+                qaOp.put("summary", "qa");
+                qaOp.put("operationId", "com.zifang.z.qa.web.QaController#list");
+                qaOp.put("responses", Map.of("200", Map.of("description", "ok")));
+                paths.put("/api/qa/list", Map.of("get", qaOp));
+                doc.put("paths", paths);
+                Map<String, Object> schemas = new LinkedHashMap<>();
+                schemas.put("MetaModel", Map.of("title", "元模型", "x-module", "z-meta", "properties", Map.of("id", Map.of("type", "string"))));
+                schemas.put("QaCase", Map.of("title", "用例", "x-module", "z-qa", "properties", Map.of("id", Map.of("type", "string"))));
+                doc.put("components", Map.of("schemas", schemas));
+                doc.put("x-causes", List.of(Map.of("subject", "A", "source", "com.zifang.z.qa.core.Service#run", "object", "B")));
+                Map<String, Object> method1 = new LinkedHashMap<>();
+                method1.put("module", "z-meta");
+                method1.put("declaring_class", "com.zifang.z.meta.web.ApiAssetController");
+                method1.put("api", Map.of("tags", List.of("z-meta")));
+                Map<String, Object> method2 = new LinkedHashMap<>();
+                method2.put("declaring_class", "com.zifang.z.qa.web.QaController");
+                doc.put("x-methods", List.of(method1, method2));
+                return doc;
+            }
+        };
+        StaticListableBeanFactory bf = new StaticListableBeanFactory();
+        bf.addBean("generator", generator);
+        ObjectProvider<OpenApiDocumentGenerator> provider = bf.getBeanProvider(OpenApiDocumentGenerator.class);
+        ApiAssetProperties props = baseProps();
+        props.setIncludeSelf(true);
+        ApiAssetService service = new ApiAssetService(props, new MockEnvironment(), provider);
+        ApiAssetModels.Overview overview = service.overview();
+        assertEquals(2, overview.getRepos().size());
+        assertEquals(2, overview.getSummary().getEndpointCount());
+        assertEquals(1, overview.getSummary().getCauseCount());
+        assertEquals(2, overview.getSummary().getBizMethodCount());
+        ApiAssetModels.RepoAsset meta = overview.getRepos().stream().filter(r -> "z-meta".equals(r.getName())).findFirst().orElse(null);
+        ApiAssetModels.RepoAsset qa = overview.getRepos().stream().filter(r -> "z-qa".equals(r.getName())).findFirst().orElse(null);
+        assertNotNull(meta);
+        assertNotNull(qa);
+        assertEquals(1, meta.getEndpointCount());
+        assertEquals(1, meta.getModelCount());
+        assertEquals(1, meta.getBizMethodCount());
+        assertEquals(1, qa.getEndpointCount());
+        assertEquals(1, qa.getModelCount());
+        assertEquals(1, qa.getCauseCount());
+        assertEquals(1, qa.getBizMethodCount());
+    }
+
+    @Test
+    @DisplayName("资产快照持久化后可查历史、对比差异并导出")
+    void historyDiffAndExport() throws Exception {
+        String specOld = "{\"openapi\":\"3.1.0\",\"info\":{\"title\":\"演示\",\"version\":\"1.0\"},"
+                + "\"paths\":{\"/old\":{\"get\":{\"summary\":\"v1\",\"responses\":{\"200\":{\"description\":\"ok\"}}}},"
+                + "\"/gone\":{\"get\":{\"summary\":\"gone\",\"responses\":{\"200\":{\"description\":\"ok\"}}}}},"
+                + "\"components\":{\"schemas\":{\"OldModel\":{\"title\":\"旧\",\"properties\":{\"id\":{\"type\":\"string\"}}}}}}";
+        String specNew = "{\"openapi\":\"3.1.0\",\"info\":{\"title\":\"演示\",\"version\":\"1.1\"},"
+                + "\"paths\":{\"/old\":{\"get\":{\"summary\":\"v2\",\"responses\":{\"200\":{\"description\":\"ok\"}}}},"
+                + "\"/new\":{\"post\":{\"summary\":\"new\",\"responses\":{\"200\":{\"description\":\"ok\"}}}}},"
+                + "\"components\":{\"schemas\":{\"OldModel\":{\"title\":\"旧\",\"properties\":{\"id\":{\"type\":\"string\"}}},"
+                + "\"NewModel\":{\"title\":\"新\",\"properties\":{\"id\":{\"type\":\"string\"}}}}}}";
+        String[] body = {specOld};
+        HttpServer server = startServer(exchange -> {
+            if ("/api/meta/openapi.json".equals(exchange.getRequestURI().getPath())) {
+                respond(exchange, 200, body[0]);
+            } else {
+                respond(exchange, 404, "{}");
+            }
+        });
+        Path dir = Files.createTempDirectory("zmeta-asset-history-test");
+        try {
+            ApiAssetProperties props = baseProps();
+            props.setRepos(List.of("demo=" + baseUrl(server)));
+            props.setHistoryEnabled(true);
+            props.setHistoryDir(dir.toString());
+            props.setHistoryLimit(10);
+            ApiAssetService service = new ApiAssetService(props, new MockEnvironment(), null);
+            service.overview();
+            body[0] = specNew;
+            service.refresh();
+            List<ApiAssetModels.HistoryEntry> history = service.history();
+            assertEquals(2, history.size());
+            assertTrue(history.get(0).getCreatedAt() >= history.get(1).getCreatedAt());
+
+            ApiAssetModels.DiffResult diff = service.diff("", "");
+            assertEquals("", diff.getMessage());
+            assertTrue(diff.getAddedEndpoints().contains("demo POST /new"), diff.getAddedEndpoints().toString());
+            assertTrue(diff.getRemovedEndpoints().contains("demo GET /gone"), diff.getRemovedEndpoints().toString());
+            assertTrue(diff.getChangedEndpoints().contains("demo GET /old"), diff.getChangedEndpoints().toString());
+            assertTrue(diff.getAddedModels().contains("demo NewModel"), diff.getAddedModels().toString());
+
+            Map<String, Object> exported = service.export();
+            assertNotNull(exported.get("overview"));
+            assertNotNull(exported.get("endpoints"));
+            assertNotNull(exported.get("models"));
+        } finally {
+            try (Stream<Path> walk = Files.walk(dir)) {
+                walk.sorted(Comparator.reverseOrder()).forEach(p -> {
+                    try { Files.deleteIfExists(p); } catch (Exception ignored) { }
+                });
+            }
+        }
+    }
+
     private ApiAssetProperties baseProps() {
         ApiAssetProperties props = new ApiAssetProperties();
         props.setIncludeSelf(false);
@@ -221,6 +373,7 @@ class ApiAssetServiceTest {
         props.setCacheTtlSeconds(60);
         props.setConnectTimeoutMs(1000);
         props.setReadTimeoutMs(2000);
+        props.setHistoryEnabled(false);
         return props;
     }
 

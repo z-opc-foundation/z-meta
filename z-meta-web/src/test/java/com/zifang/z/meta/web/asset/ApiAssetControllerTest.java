@@ -48,6 +48,7 @@ class ApiAssetControllerTest {
         props.setRepos(List.of("demo=http://127.0.0.1:" + repoServer.getAddress().getPort()));
         props.setIncludeSelf(false);
         props.setNamingEnabled(false);
+        props.setHistoryEnabled(false);
         ApiAssetService service = new ApiAssetService(props, new MockEnvironment(), null);
         mockMvc = MockMvcBuilders.standaloneSetup(new ApiAssetController(service)).build();
     }
@@ -101,6 +102,16 @@ class ApiAssetControllerTest {
         mockMvc.perform(get("/api/meta/assets/repos"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data[0].name").value("demo"));
+        mockMvc.perform(get("/api/meta/assets/history"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(0));
+        mockMvc.perform(get("/api/meta/assets/diff"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.message").isNotEmpty());
+        mockMvc.perform(get("/api/meta/assets/export"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.overview.summary.repoCount").value(1))
+                .andExpect(jsonPath("$.data.endpoints.length()").value(1));
     }
 
     private static void respond(HttpExchange exchange, String body) throws IOException {

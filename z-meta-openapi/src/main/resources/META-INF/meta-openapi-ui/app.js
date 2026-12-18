@@ -20,7 +20,14 @@
     assetLoading: false,
     assetError: '',
     assetFilter: { repo: '', method: '', tag: '', keyword: '' },
-    assetModelKeyword: ''
+    assetModelKeyword: '',
+    assetEpLimit: 300,
+    assetModelLimit: 300,
+    assetHistoryOpen: false,
+    assetHistory: null,
+    assetHistoryError: '',
+    assetDiff: null,
+    assetsEnabled: true
   };
 
   function $(id) { return document.getElementById(id); }
@@ -1095,6 +1102,7 @@
     try { json = text ? JSON.parse(text) : null; } catch (e) { throw new Error('资产接口返回非 JSON（HTTP ' + res.status + '）'); }
     if (!res.ok) {
       var msg = json && (json.message || json.msg || json.error) ? (json.message || json.msg || json.error) : ('HTTP ' + res.status);
+      if (res.status === 401) { msg = '未登录或登录已过期（HTTP 401），请先登录后重试'; }
       throw new Error(msg);
     }
     if (json && typeof json === 'object' && Object.prototype.hasOwnProperty.call(json, 'success')) {
@@ -1107,6 +1115,11 @@
   async function loadAssets(force) {
     state.assetLoading = true;
     state.assetError = '';
+    state.assetEpLimit = 300;
+    state.assetModelLimit = 300;
+    state.assetHistory = null;
+    state.assetHistoryError = '';
+    state.assetDiff = null;
     renderAssets();
     try {
       if (force) { await fetchAsset('refresh', { method: 'POST' }); }
@@ -1149,7 +1162,10 @@
     var html = '<div class="overview-card">';
     html += '<div class="overview-head"><div><h1 class="overview-title">跨仓 API 资产归纳</h1>';
     html += '<div class="muted small" style="margin-top:6px">快照 ' + esc(ov.generatedAt || '') + ' · 由 z-meta 主动感知各仓 OpenAPI 文档</div></div>';
-    html += '<div class="asset-toolbar"><button id="asset-refresh-btn" class="btn btn-primary btn-sm">' + (state.assetLoading ? '刷新中…' : '刷新资产') + '</button></div></div>';
+    html += '<div class="asset-toolbar"><button id="asset-refresh-btn" class="btn btn-primary btn-sm">' + (state.assetLoading ? '刷新中…' : '刷新资产') + '</button>'
+      + '<button id="asset-export-btn" class="btn btn-sm">导出 JSON</button>'
+      + '<button id="asset-history-btn" class="btn btn-sm">' + (state.assetHistoryOpen ? '收起历史' : '历史/对比') + '</button></div></div>';
+    html += '<div id="asset-history-box"></div>';
     html += '<div class="overview-stats">';
     html += statCard(s.repoCount || 0, '已感知仓库');
     html += statCard(s.okRepoCount || 0, '成功');
@@ -1220,9 +1236,14 @@
 
     var refreshBtn = $('asset-refresh-btn');
     if (refreshBtn) { refreshBtn.addEventListener('click', function () { loadAssets(true); }); }
+    var exportBtn = $('asset-export-btn');
+    if (exportBtn) { exportBtn.addEventListener('click', exportAssets); }
+    var historyBtn = $('asset-history-btn');
+    if (historyBtn) { historyBtn.addEventListener('click', toggleAssetHistory); }
     detail.querySelectorAll('.asset-tag-card').forEach(function (card) {
       card.addEventListener('click', function () {
         state.assetFilter.tag = card.getAttribute('data-tag') || '';
+        state.assetEpLimit = 300;
         var sel = $('asset-ep-tag');
         if (sel) { sel.value = state.assetFilter.tag; }
         renderAssetEndpointRows();
@@ -1231,30 +1252,132 @@
     var repoSel = $('asset-ep-repo');
     if (repoSel) {
       repoSel.value = state.assetFilter.repo;
-      repoSel.addEventListener('change', function (e) { state.assetFilter.repo = e.target.value; renderAssetEndpointRows(); });
+      repoSel.addEventListener('change', function (e) { state.assetFilter.repo = e.target.value; state.assetEpLimit = 300; renderAssetEndpointRows(); });
     }
     var methodSel = $('asset-ep-method');
     if (methodSel) {
       methodSel.value = state.assetFilter.method;
-      methodSel.addEventListener('change', function (e) { state.assetFilter.method = e.target.value; renderAssetEndpointRows(); });
+      methodSel.addEventListener('change', function (e) { state.assetFilter.method = e.target.value; state.assetEpLimit = 300; renderAssetEndpointRows(); });
     }
     var tagSel = $('asset-ep-tag');
     if (tagSel) {
       tagSel.value = state.assetFilter.tag;
-      tagSel.addEventListener('change', function (e) { state.assetFilter.tag = e.target.value; renderAssetEndpointRows(); });
+      tagSel.addEventListener('change', function (e) { state.assetFilter.tag = e.target.value; state.assetEpLimit = 300; renderAssetEndpointRows(); });
     }
     var kwInput = $('asset-ep-kw');
     if (kwInput) {
       kwInput.value = state.assetFilter.keyword;
-      kwInput.addEventListener('input', function (e) { state.assetFilter.keyword = e.target.value || ''; renderAssetEndpointRows(); });
+      kwInput.addEventListener('input', function (e) { state.assetFilter.keyword = e.target.value || ''; state.assetEpLimit = 300; renderAssetEndpointRows(); });
     }
     var modelKw = $('asset-model-kw');
     if (modelKw) {
       modelKw.value = state.assetModelKeyword;
-      modelKw.addEventListener('input', function (e) { state.assetModelKeyword = e.target.value || ''; renderAssetModels(); });
+      modelKw.addEventListener('input', function (e) { state.assetModelKeyword = e.target.value || ''; state.assetModelLimit = 300; renderAssetModels(); });
     }
+    renderAssetHistory();
     renderAssetEndpointRows();
     renderAssetModels();
+  }
+
+  async function exportAssets() {
+    try {
+      var data = await fetchAsset('export');
+      var blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'api-assets-' + new Date().toISOString().replace(/[:.]/g, '-') + '.json';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+      showToast('已导出资产 JSON');
+    } catch (e) {
+      showToast('导出失败：' + (e.message || String(e)));
+    }
+  }
+
+  async function toggleAssetHistory() {
+    state.assetHistoryOpen = !state.assetHistoryOpen;
+    if (state.assetHistoryOpen) {
+      state.assetHistoryError = '';
+      try { state.assetHistory = await fetchAsset('history'); }
+      catch (e) { state.assetHistoryError = e.message || String(e); state.assetHistory = null; }
+    }
+    var btn = $('asset-history-btn');
+    if (btn) { btn.textContent = state.assetHistoryOpen ? '收起历史' : '历史/对比'; }
+    renderAssetHistory();
+  }
+
+  async function loadAssetDiff(fromId, toId) {
+    try {
+      var q = [];
+      if (fromId) { q.push('from=' + encodeURIComponent(fromId)); }
+      if (toId) { q.push('to=' + encodeURIComponent(toId)); }
+      state.assetDiff = await fetchAsset('diff' + (q.length ? '?' + q.join('&') : ''));
+    } catch (e) {
+      state.assetDiff = { message: e.message || String(e) };
+    }
+    renderAssetHistory();
+  }
+
+  function renderAssetHistory() {
+    var box = $('asset-history-box');
+    if (!box) { return; }
+    if (!state.assetHistoryOpen) { box.innerHTML = ''; return; }
+    var html = '<div class="panel" style="margin:12px 0"><div class="panel-head"><div class="section-title">历史快照</div></div>';
+    if (state.assetHistoryError) {
+      html += '<div class="asset-warning">历史快照不可用：' + esc(state.assetHistoryError) + '</div></div>';
+      box.innerHTML = html;
+      return;
+    }
+    var list = state.assetHistory || [];
+    if (!list.length) {
+      html += '<div class="muted" style="padding:10px">暂无历史快照；随资产刷新自动留痕（z.meta.assets.history-enabled）。</div></div>';
+      box.innerHTML = html;
+      return;
+    }
+    html += '<div class="asset-table-wrap"><table><thead><tr><th>快照</th><th>生成时间</th><th>仓库</th><th>接口</th><th>模型</th><th>操作</th></tr></thead><tbody>';
+    list.forEach(function (e, idx) {
+      var prev = list[idx + 1];
+      html += '<tr><td><code>' + esc(e.id) + '</code>' + (idx === 0 ? ' <span class="chip">最新</span>' : '') + '</td>';
+      html += '<td>' + esc(e.generatedAt || '') + '</td><td>' + (e.repoCount || 0) + '</td><td>' + (e.endpointCount || 0) + '</td><td>' + (e.modelCount || 0) + '</td>';
+      html += '<td>' + (prev ? '<button class="btn btn-sm asset-diff-btn" data-from="' + esc(prev.id) + '" data-to="' + esc(e.id) + '">对比上一份</button>' : '<span class="asset-muted">最早</span>') + '</td></tr>';
+    });
+    html += '</tbody></table></div>';
+    if (list.length >= 2) {
+      html += '<div style="padding:8px"><button class="btn btn-sm" id="asset-diff-latest">最新 vs 上一份</button></div>';
+    }
+    var diff = state.assetDiff;
+    if (diff) {
+      html += '<div class="overview-section" style="padding:10px"><div class="section-title">差异结果</div>';
+      if (diff.message) { html += '<div class="asset-warning">' + esc(diff.message) + '</div>'; }
+      if (diff.fromId || diff.toId) {
+        html += '<div class="muted small" style="margin-bottom:6px">' + esc(diff.fromId || '') + ' (' + esc(diff.fromGeneratedAt || '') + ') → ' + esc(diff.toId || '') + ' (' + esc(diff.toGeneratedAt || '') + ')</div>';
+      }
+      function diffList(title, items, cls) {
+        if (!items || !items.length) { return ''; }
+        var h = '<div style="margin-top:8px"><b>' + title + '（' + items.length + '）</b><div class="asset-tag-list" style="margin-top:4px">';
+        items.slice(0, 100).forEach(function (it) { h += '<span class="chip ' + cls + '">' + esc(it) + '</span>'; });
+        if (items.length > 100) { h += '<span class="asset-muted">…其余 ' + (items.length - 100) + ' 条</span>'; }
+        h += '</div></div>';
+        return h;
+      }
+      html += diffList('新增接口', diff.addedEndpoints, 'diff-add') + diffList('删除接口', diff.removedEndpoints, 'diff-del')
+        + diffList('变更接口', diff.changedEndpoints, 'diff-chg') + diffList('新增模型', diff.addedModels, 'diff-add')
+        + diffList('删除模型', diff.removedModels, 'diff-del') + diffList('变更模型', diff.changedModels, 'diff-chg');
+      if (!diff.message && !(diff.addedEndpoints || []).length && !(diff.removedEndpoints || []).length
+        && !(diff.changedEndpoints || []).length && !(diff.addedModels || []).length
+        && !(diff.removedModels || []).length && !(diff.changedModels || []).length) {
+        html += '<div class="muted">两份快照无差异。</div>';
+      }
+      html += '</div>';
+    }
+    html += '</div>';
+    box.innerHTML = html;
+    box.querySelectorAll('.asset-diff-btn').forEach(function (b) {
+      b.addEventListener('click', function () { loadAssetDiff(b.getAttribute('data-from'), b.getAttribute('data-to')); });
+    });
+    var latestBtn = $('asset-diff-latest');
+    if (latestBtn) { latestBtn.addEventListener('click', function () { loadAssetDiff('', ''); }); }
   }
 
   function renderAssetEndpointRows() {
@@ -1279,7 +1402,7 @@
       box.innerHTML = '<div class="muted" style="padding:12px">没有匹配的接口。</div>';
       return;
     }
-    var limit = 300;
+    var limit = state.assetEpLimit || 300;
     var html = '<table><thead><tr><th>仓库</th><th>方法</th><th>路径</th><th>摘要</th><th>分组</th><th>操作</th><th>参数</th><th>废弃</th></tr></thead><tbody>';
     rows.slice(0, limit).forEach(function (e) {
       var badges = (e.tags || []).map(function (t) { return '<span class="chip">' + esc(t) + '</span>'; }).join(' ');
@@ -1295,8 +1418,14 @@
       html += '<td>' + (e.deprecated ? '<span class="status-chip error">废弃</span>' : '') + '</td></tr>';
     });
     html += '</tbody></table>';
-    if (rows.length > limit) { html += '<div class="asset-muted" style="padding:8px">仅显示前 ' + limit + ' 条，共 ' + rows.length + ' 条；请用筛选缩小范围。</div>'; }
+    if (rows.length > limit) {
+      html += '<div style="padding:8px"><button id="asset-ep-more" class="btn btn-sm">加载更多（还剩 ' + (rows.length - limit) + ' 条，共 ' + rows.length + ' 条）</button></div>';
+    }
     box.innerHTML = html;
+    var moreBtn = $('asset-ep-more');
+    if (moreBtn) {
+      moreBtn.addEventListener('click', function () { state.assetEpLimit = limit + 300; renderAssetEndpointRows(); });
+    }
   }
 
   function renderAssetModels() {
@@ -1314,8 +1443,9 @@
       box.innerHTML = '<div class="muted">没有匹配的模型。</div>';
       return;
     }
+    var limit = state.assetModelLimit || 300;
     var html = '';
-    rows.slice(0, 300).forEach(function (m) {
+    rows.slice(0, limit).forEach(function (m) {
       html += '<div class="asset-model-card"><div class="asset-model-head"><span class="model-name">' + esc(m.code) + '</span>';
       if (m.name && m.name !== m.code) { html += '<span>' + esc(m.name) + '</span>'; }
       html += '<span class="chip">' + esc(m.repo) + '</span>';
@@ -1338,8 +1468,14 @@
       }
       html += '</div>';
     });
-    if (rows.length > 300) { html += '<div class="asset-muted">仅显示前 300 个模型，共 ' + rows.length + ' 个；请用搜索缩小范围。</div>'; }
+    if (rows.length > limit) {
+      html += '<div style="padding:8px"><button id="asset-model-more" class="btn btn-sm">加载更多（还剩 ' + (rows.length - limit) + ' 个，共 ' + rows.length + ' 个）</button></div>';
+    }
     box.innerHTML = html;
+    var moreBtn = $('asset-model-more');
+    if (moreBtn) {
+      moreBtn.addEventListener('click', function () { state.assetModelLimit = limit + 300; renderAssetModels(); });
+    }
   }
 
   /* ---------- navigation / boot ---------- */
@@ -1556,6 +1692,11 @@
           var cfgData = cfgJson && cfgJson.data ? cfgJson.data : cfgJson;
           if (cfgData && cfgData.specUrl) {
             url = new URL(cfgData.specUrl, location.origin).toString();
+          }
+          if (cfgData && cfgData.assetsEnabled === false) {
+            state.assetsEnabled = false;
+            var assetBtn = $('assets-btn');
+            if (assetBtn) { assetBtn.classList.add('hidden'); }
           }
         }
       } catch (e) { /* fallback to derived URL */ }
