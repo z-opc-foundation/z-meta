@@ -273,4 +273,32 @@ class BizMetadataCollectionTest {
         assertEquals(2, code.get("minLength"));
         assertEquals(8, code.get("maxLength"));
     }
+
+    @Test
+    @DisplayName("采集器按可配置扫描包前缀过滤：限定本仓包采得到，不匹配的包采不到")
+    void collectorsHonorConfiguredScanPackage() {
+        assertEquals("com.zifang", new BizModelCollector().getScanPackage());
+        assertEquals("com.zifang", new ApiContractCollector().getScanPackage());
+
+        BizModelCollector scoped = new BizModelCollector("com.zifang.z.meta.core");
+        scoped.collect();
+        assertTrue(scoped.getAllModels().stream().anyMatch(m -> "OrderModel".equals(m.getCode())),
+                "限定本仓包前缀仍应采到夹具模型");
+        ApiContractCollector scopedApi = new ApiContractCollector("com.zifang.z.meta.core");
+        scopedApi.collect();
+        assertNotNull(scopedApi.getEndpoint("GET", "/api/meta/fixture/ping"),
+                "限定本仓包前缀仍应采到夹具端点");
+
+        BizModelCollector none = new BizModelCollector("com.zifang.z.meta.no_such_package");
+        none.collect();
+        assertTrue(none.getAllModels().isEmpty(), "前缀不匹配时不应采到模型");
+        assertTrue(none.getAllMethods().isEmpty(), "前缀不匹配时不应采到方法");
+        ApiContractCollector noneApi = new ApiContractCollector("com.zifang.z.meta.no_such_package");
+        noneApi.collect();
+        assertTrue(noneApi.getAllEndpoints().isEmpty(), "前缀不匹配时不应采到端点");
+
+        // 空串退回默认前缀
+        assertEquals("com.zifang", new BizModelCollector("  ").getScanPackage());
+        assertEquals("com.zifang", new ApiContractCollector(null).getScanPackage());
+    }
 }

@@ -15,9 +15,9 @@
 |------|-----|
 | **仓库** | `z-meta` |
 | **Maven 坐标** | `io.github.yuku123:z-meta`（根聚合 POM，`<packaging>pom</packaging>`） |
-| **当前版本** | `1.0.2`（根 POM 写字面 `<version>1.0.2</version>`，**不是** `${revision}`；flatten-maven-plugin 1.5.0 + `oss` 模式常开） |
+| **当前版本** | `1.0.3`（根 POM 写字面 `<version>1.0.3</version>`，**不是** `${revision}`；flatten-maven-plugin 1.5.0 + `oss` 模式常开） |
 | **父项目** | `io.github.yuku123:z-boot-parent:1.2.6`（`<relativePath/>` 留空，parent 在 repo1 不在磁盘） |
-| **Maven Central** | `1.0.0` / `1.0.1` 已发布（repo1 实测 200）；**`1.0.2` 待发**（本版新增 `@BizMethod` / `@BizParam` / `@BizApi` / `@BizCause` 与 `ResourceProvider` SPI）；`z-meta-admin`、`z-meta-frontend` 为 404（不在 reactor，不发布）；旧 `com.zifang` namespace 整树 404 |
+| **Maven Central** | `1.0.0` / `1.0.1` 已发布（repo1 实测 200）；**`1.0.2` / `1.0.3` 待发**（1.0.2 新增 `@BizMethod` / `@BizParam` / `@BizApi` / `@BizCause` 与 `ResourceProvider` SPI；1.0.3 采集器扫描包前缀可配（`z.repo.package`））；`z-meta-admin`、`z-meta-frontend` 为 404（不在 reactor，不发布）；旧 `com.zifang` namespace 整树 404 |
 | **默认端口** | `8080`（**仓内没有任何 yml 设置 `server.port`**，取 Spring Boot 默认值；`Dockerfile` 亦 `EXPOSE 8080`，运维脚本映射宿主机 `8094`） |
 | **context-path** | 仓内未设置；前端、nginx、vite 代理都按 `/meta` 前缀对接，需运行时注入 `--server.servlet.context-path=/meta` |
 | **运行口径** | Java 17（根 POM `<compile.version>17</compile.version>`）· Spring Boot 3.3.13 |
@@ -36,9 +36,9 @@
 | 应用管理 | `MetaApplicationController` | `ZApplicationDO` → `z_application`（tenantId / appCode / appName / appType / baseUrl / owner） |
 | 接口清单 | `ApiController` | `ZApiDO` → `z_api`（appId / apiPath / apiMethod / apiVersion / authType / deprecated） |
 | 私有配置 | `PrivateConfigController`（含 `get-by-key`、按 `configKey` 幂等 upsert） | `ZPrivateConfigDO` → `z_private_config` |
-| 业务模型采集 | `BizModelController` + `BizModelCollector`（`@PostConstruct` 扫 `com.zifang`） | 注解定义在 `z-meta-api`：`@BizModel(name/module/description)`、`@BizField(name/type/refModel/refModule/dictCode)`，10 种 `FieldType`；结果驻留内存，**不落库** |
+| 业务模型采集 | `BizModelController` + `BizModelCollector`（`@PostConstruct` 扫 `z.repo.package` 配置的前缀，默认 `com.zifang`） | 注解定义在 `z-meta-api`：`@BizModel(name/module/description)`、`@BizField(name/type/refModel/refModule/dictCode)`，10 种 `FieldType`；结果驻留内存，**不落库** |
 | 注解体系扩展 | `z-meta-api` 的 `@BizMethod` / `@BizParam` / `@BizApi` / `@BizCause` | 方法（业务名/操作类型/幂等）、参数（必填/位置/引用模型/字典）、端点（摘要/标签/废弃）、因果链（因为/条件/导致/权重）—— 零依赖，宿主只引 `z-meta-api` 即可标注 |
-| 接口契约采集 | `ApiContractCollector`（扫 `@RestController`） | 路径与 HTTP 方法一律取自 Spring 映射注解，`@Biz*` 只补业务语义；产出 `BizApiDTO` 端点契约 |
+| 接口契约采集 | `ApiContractCollector`（扫 `@RestController`，包前缀同上可配） | 路径与 HTTP 方法一律取自 Spring 映射注解，`@Biz*` 只补业务语义；产出 `BizApiDTO` 端点契约 |
 | 自研 OpenAPI 文档 | `MetaDocumentController` + `OpenApiDocumentGenerator` | `GET /api/meta/openapi.json`：OpenAPI 3.1 文档 + `components.schemas` 业务模型 + 参数 `x-refModel`/`x-dictCode` + 端点 `x-operation` + 顶层 `x-causes` |
 | 自研 OpenAPI 文档 UI | `MetaOpenApiUiController` + `META-INF/meta-openapi-ui/` 静态资源 | `GET /api/meta/openapi-ui/`：零第三方依赖的 Swagger UI 等价页面——按 Tag 分组/搜索/方法过滤、JSON/YAML spec 解析、参数与请求体表单、Try it out 真实发包、cURL 生成、鉴权（Bearer/Basic/API Key/OAuth2 浏览器授权）、全局请求参数、调试历史、Schema 模型展开、外部 spec URL 加载、离线 HTML/Markdown/Word 文档导出、深链、中英文切换、深浅色；接口采集优先使用 Spring `RequestMappingHandlerMapping` 运行时映射（解析占位符与组合注解），响应/请求 schema 由 `ResolvableType` 解析真实泛型及字段校验约束；`GET /config` 返回默认 spec 地址与 `assetsEnabled` 能力位（宿主未装配资产归纳时顶栏按钮自动隐藏）；顶栏「资产归纳」视图展示跨仓 API 资产总览，支持导出 JSON、历史快照与语义级版本对比（breaking/non-breaking 变更）、API 安全检查清单、接口/模型增量加载 |
 | 跨仓 API 资产归纳 | `ApiAssetController` + `ApiAssetService` | 主动感知本进程、`z.meta.assets.repos` 显式仓库与 Z-Config 命名中心注册实例（自动附带 `z.config.internal-token` 内部令牌；命名实例优先读元数据 `baseUrl`/`scheme`/`contextPath`），抓取各仓 `/api/meta/openapi.json`（404 回退 `/v3/api-docs`、`/v2/api-docs`），归纳仓库摘要、接口清单、数据模型、标签分布与全局方法分布；`z.meta.assets.enabled=false` 可关闭；all-in-one 自产文档默认按模块/标签/包名拆分为多仓条目；快照按内容签名去重落盘（`history-enabled`/`history-dir`/`history-limit`，共享目录可跨副本共享历史），支持后台定时刷新（`schedule-enabled`/`refresh-interval-seconds`）、服务端分页、历史列表、任意两版摘要 diff 与语义级破坏性变更检测（删接口/删参数/必填变更/类型变更/请求响应字段与模型字段变化）、契约校验（`POST /api/meta/assets/contract/validate`，按 schema 校验响应与请求 JSON）、API 安全检查清单（`GET /api/meta/assets/security`：鉴权声明、敏感路由、敏感字段、输入校验覆盖、幂等标注与人工检查项）与全量 JSON 导出，默认脱敏 baseUrl/git 等内部信息（`expose-internal=true` 可放开）；结果带 TTL 缓存，支持强制刷新 |
@@ -57,7 +57,7 @@
 
 ```
 z-meta/
-├── pom.xml                # 根聚合 POM：继承 z-boot-parent:1.2.6，version 1.0.2
+├── pom.xml                # 根聚合 POM：继承 z-boot-parent:1.2.6，version 1.0.3
 ├── Dockerfile             # 后端镜像（eclipse-temurin:8-jdk，EXPOSE 8080）
 ├── LICENSE                # MIT，Copyright (c) 2026 z-opc-foundation
 ├── README.md              # 本文档
@@ -123,7 +123,7 @@ mvn clean install -DskipTests
 mvn -f z-meta-admin/pom.xml clean package -DskipTests
 
 # 3) 起服务：repackage 带 <classifier>exec</classifier>，可执行的是 -exec 那一只
-java -jar z-meta-admin/target/z-meta-admin-1.0.2-exec.jar \
+java -jar z-meta-admin/target/z-meta-admin-1.0.3-exec.jar \
   --server.port=18086 \
   --server.servlet.context-path=/meta \
   --z.meta.standalone=true
@@ -242,6 +242,7 @@ nginx 侧把 `/meta` 反代到 `http://z-meta:8080`（见 [`_frontend/z-meta-sui
 
 | 日期 | 变更 |
 |------|------|
+| 2026-12-20 | **采集器扫描包前缀可配**：`BizModelCollector` / `ApiContractCollector` 新增 `scanPackage`（默认 `com.zifang`，可构造传入或 `setScanPackage`），`ZMetaOpenApiAutoConfiguration` 从 `z.repo.package` 读取并注入；未配置时保持全组织扫描旧行为，多仓宿主可按本仓包前缀收窄扫描范围、减少启动扫描开销。版本 `1.0.2` → `1.0.3`。 |
 | 2026-11-19 | **注解体系扩到六件 + 自研 OpenAPI + 资源台账并入**：新增 `@BizMethod`（方法业务语义/操作类型/幂等）、`@BizParam`（入参业务语义/位置/引用模型/字典）、`@BizApi`（端点契约：摘要/标签/废弃）、`@BizCause`（因果边：因为/前提/导致/权重）；`BizModelCollector` 扩到方法/参数/因果三级（新增 ASM 级 `MethodAnnotationTypeFilter`，Spring 自带过滤器只看类级注解会一个都扫不到）；新增 `ApiContractCollector` + `OpenApiDocumentGenerator`，产出比 Swagger 多业务语义的 OpenAPI 3.1 文档（`GET /api/meta/openapi.json`，含 `components.schemas` / `x-causes`）；z-asset 的主动上报能力（`ResourceProvider` SPI + 采集器 + `z_resource` 表）并入本仓。版本 `1.0.1` → `1.0.2`。 |
 | 2026-09-30 | `release:` groupId `com.zifang` → `io.github.yuku123`、版本 `1.0.1-SNAPSHOT` → `1.0.1`，补 `central` / `central-dryrun` 发布 profile；四件已上 repo1 |
 | 2026-09-30 | 三处 `com.zifang:z-boot-*-starter` 依赖换到 `io.github.yuku123` 发布坐标（clean-room 可构建） |

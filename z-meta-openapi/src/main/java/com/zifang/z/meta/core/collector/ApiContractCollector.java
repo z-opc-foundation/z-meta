@@ -61,12 +61,37 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public class ApiContractCollector implements ApplicationContextAware, SmartInitializingSingleton {
 
+    /** 默认扫描包前缀（与历史行为一致）。 */
+    public static final String DEFAULT_SCAN_PACKAGE = "com.zifang";
+
+    /** classpath 扫描 / Spring 路由过滤的包前缀，可在自动装配层按 {@code z.repo.package} 覆盖。 */
+    private String scanPackage = DEFAULT_SCAN_PACKAGE;
+
     private ApplicationContext applicationContext;
 
     private final Map<String, BizApiDTO> endpoints = new ConcurrentHashMap<>();
 
     /** 端点级声明的因果边。 */
     private final List<BizCauseDTO> causes = new ArrayList<>();
+
+    public ApiContractCollector() {
+    }
+
+    /**
+     * @param scanPackage classpath 扫描包前缀（空则退回 {@link #DEFAULT_SCAN_PACKAGE}）
+     */
+    public ApiContractCollector(String scanPackage) {
+        setScanPackage(scanPackage);
+    }
+
+    public String getScanPackage() {
+        return scanPackage;
+    }
+
+    public void setScanPackage(String scanPackage) {
+        this.scanPackage = scanPackage == null || scanPackage.trim().isEmpty()
+                ? DEFAULT_SCAN_PACKAGE : scanPackage.trim();
+    }
 
     @Override
     public void setApplicationContext(ApplicationContext applicationContext) {
@@ -100,7 +125,7 @@ public class ApiContractCollector implements ApplicationContextAware, SmartIniti
         scanner.addIncludeFilter(new AnnotationTypeFilter(RestController.class));
         scanner.addIncludeFilter(new AnnotationTypeFilter(Controller.class));
 
-        for (BeanDefinition bd : scanner.findCandidateComponents("com.zifang")) {
+        for (BeanDefinition bd : scanner.findCandidateComponents(scanPackage)) {
             Class<?> clazz;
             try {
                 clazz = Class.forName(bd.getBeanClassName());
@@ -413,7 +438,7 @@ public class ApiContractCollector implements ApplicationContextAware, SmartIniti
             RequestMappingInfo info = entry.getKey();
             HandlerMethod hm = entry.getValue();
             Class<?> beanType = hm.getBeanType();
-            if (beanType == null || !beanType.getName().startsWith("com.zifang")) continue;
+            if (beanType == null || !beanType.getName().startsWith(scanPackage)) continue;
             Method method = hm.getMethod();
             try {
             BizApi apiAnn = AnnotatedElementUtils.findMergedAnnotation(method, BizApi.class);

@@ -106,6 +106,15 @@ class ZMetaStarterAutoConfigurationTest {
         mockMvc.perform(get("/api/meta/repo/methods")).andExpect(status().isOk());
     }
 
+    @Test
+    @DisplayName("未配置 z.repo.package 时采集器退回默认 com.zifang 前缀")
+    void collectorDefaultsToComZifang() {
+        assertEquals("com.zifang",
+                context.getBean(com.zifang.z.meta.core.collector.BizModelCollector.class).getScanPackage());
+        assertEquals("com.zifang",
+                context.getBean(com.zifang.z.meta.core.collector.ApiContractCollector.class).getScanPackage());
+    }
+
     @SpringBootApplication
     static class TestApp {
     }

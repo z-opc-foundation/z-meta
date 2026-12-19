@@ -21,6 +21,12 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 public class BizModelCollector {
 
+    /** 默认扫描包前缀（与历史行为一致）。 */
+    public static final String DEFAULT_SCAN_PACKAGE = "com.zifang";
+
+    /** classpath 扫描包前缀，可在自动装配层按 {@code z.repo.package} 覆盖。 */
+    private String scanPackage = DEFAULT_SCAN_PACKAGE;
+
     private final Map<String, BizModelDTO> models = new ConcurrentHashMap<>();
 
     /** 方法元数据：编码 = 类名#方法名。 */
@@ -28,6 +34,25 @@ public class BizModelCollector {
 
     /** 因果边：主体 --causes--> 效果。 */
     private final List<BizCauseDTO> causes = new CopyOnWriteArrayList<>();
+
+    public BizModelCollector() {
+    }
+
+    /**
+     * @param scanPackage classpath 扫描包前缀（空则退回 {@link #DEFAULT_SCAN_PACKAGE}）
+     */
+    public BizModelCollector(String scanPackage) {
+        setScanPackage(scanPackage);
+    }
+
+    public String getScanPackage() {
+        return scanPackage;
+    }
+
+    public void setScanPackage(String scanPackage) {
+        this.scanPackage = scanPackage == null || scanPackage.trim().isEmpty()
+                ? DEFAULT_SCAN_PACKAGE : scanPackage.trim();
+    }
 
     @PostConstruct
     public void collect() {
@@ -44,7 +69,7 @@ public class BizModelCollector {
                 new ClassPathScanningCandidateComponentProvider(false);
         scanner.addIncludeFilter(new AnnotationTypeFilter(BizModel.class));
 
-        for (BeanDefinition bd : scanner.findCandidateComponents("com.zifang")) {
+        for (BeanDefinition bd : scanner.findCandidateComponents(scanPackage)) {
             try {
                 Class<?> clazz = Class.forName(bd.getBeanClassName());
                 BizModel modelAnn = clazz.getAnnotation(BizModel.class);
@@ -99,7 +124,7 @@ public class BizModelCollector {
         scanner.addIncludeFilter(new MethodAnnotationTypeFilter(BizApi.class));
         scanner.addIncludeFilter(new AnnotationTypeFilter(BizCause.class));
 
-        for (BeanDefinition bd : scanner.findCandidateComponents("com.zifang")) {
+        for (BeanDefinition bd : scanner.findCandidateComponents(scanPackage)) {
             Class<?> clazz;
             try {
                 clazz = Class.forName(bd.getBeanClassName());

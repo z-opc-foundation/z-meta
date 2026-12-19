@@ -27,25 +27,39 @@ import org.springframework.core.env.Environment;
 public class ZMetaOpenApiAutoConfiguration {
 
     /**
+     * 解析采集器扫描包前缀：显式 {@code z.repo.package} 优先，未配置时退回
+     * {@link BizModelCollector#DEFAULT_SCAN_PACKAGE}（扫全组织，兼容历史行为）。
+     *
+     * @param environment Spring 环境
+     * @return 扫描包前缀
+     */
+    static String resolveScanPackage(Environment environment) {
+        String configured = environment.getProperty("z.repo.package", "").trim();
+        return configured.isEmpty() ? BizModelCollector.DEFAULT_SCAN_PACKAGE : configured;
+    }
+
+    /**
      * 业务模型采集器。
      *
+     * @param environment Spring 环境
      * @return 采集器
      */
     @Bean
     @ConditionalOnMissingBean
-    public BizModelCollector bizModelCollector() {
-        return new BizModelCollector();
+    public BizModelCollector bizModelCollector(Environment environment) {
+        return new BizModelCollector(resolveScanPackage(environment));
     }
 
     /**
      * 接口契约采集器。
      *
+     * @param environment Spring 环境
      * @return 采集器
      */
     @Bean
     @ConditionalOnMissingBean
-    public ApiContractCollector apiContractCollector() {
-        return new ApiContractCollector();
+    public ApiContractCollector apiContractCollector(Environment environment) {
+        return new ApiContractCollector(resolveScanPackage(environment));
     }
 
     /**
