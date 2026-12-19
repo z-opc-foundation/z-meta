@@ -7,6 +7,7 @@ import com.zifang.z.meta.web.asset.ApiAssetService;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -150,6 +151,32 @@ public class ApiAssetController {
             @RequestParam(required = false) String from,
             @RequestParam(required = false) String to) {
         return Result.success(apiAssetService.diff(from, to));
+    }
+
+    /**
+     * 按接口契约校验实际请求/响应 JSON。
+     *
+     * @param request 校验请求：repo、method、path、status、body、requestBody
+     * @return 校验结果与错误路径
+     */
+    @PostMapping("/contract/validate")
+    @BizApi(summary = "接口契约校验", description = "按归纳出的 OpenAPI schema 校验实际响应体（及可选请求体）。", tags = { "z-meta" })
+    public Result<ApiAssetModels.ContractValidationResult> validateContract(
+            @RequestBody Map<String, Object> request) {
+        return Result.success(apiAssetService.validateContract(request));
+    }
+
+    /**
+     * API 安全检查清单：鉴权、敏感路由、敏感字段、输入校验、幂等性与人工检查项。
+     *
+     * @param repo 仓库名（可选，缺省全量）
+     * @return 安全检查报告
+     */
+    @GetMapping("/security")
+    @BizApi(summary = "API 安全检查清单", description = "基于接口与模型 schema 输出安全检查项、证据与人工检查清单。", tags = { "z-meta" })
+    public Result<ApiAssetModels.SecurityReport> security(
+            @RequestParam(required = false) String repo) {
+        return Result.success(apiAssetService.securityReport(repo));
     }
 
     /**

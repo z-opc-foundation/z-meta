@@ -27,6 +27,9 @@
     assetHistory: null,
     assetHistoryError: '',
     assetDiff: null,
+    assetSecurityOpen: false,
+    assetSecurity: null,
+    assetSecurityError: '',
     assetsEnabled: true,
     globalParams: loadGlobalParams(),
     lang: (function () { try { return localStorage.getItem('zmeta_openapi_lang') || 'zh'; } catch (e) { return 'zh'; } })()
@@ -1693,6 +1696,8 @@
     state.assetHistory = null;
     state.assetHistoryError = '';
     state.assetDiff = null;
+    state.assetSecurity = null;
+    state.assetSecurityError = '';
     renderAssets();
     try {
       if (force) { await fetchAsset('refresh', { method: 'POST' }); }
@@ -1740,8 +1745,10 @@
     html += '<div class="muted small" style="margin-top:6px">快照 ' + esc(ov.generatedAt || '') + ' · 由 z-meta 主动感知各仓 OpenAPI 文档</div></div>';
     html += '<div class="asset-toolbar"><button id="asset-refresh-btn" class="btn btn-primary btn-sm">' + (state.assetLoading ? '刷新中…' : '刷新资产') + '</button>'
       + '<button id="asset-export-btn" class="btn btn-sm">导出 JSON</button>'
-      + '<button id="asset-history-btn" class="btn btn-sm">' + (state.assetHistoryOpen ? '收起历史' : '历史/对比') + '</button></div></div>';
+      + '<button id="asset-history-btn" class="btn btn-sm">' + (state.assetHistoryOpen ? '收起历史' : '历史/对比') + '</button>'
+      + '<button id="asset-security-btn" class="btn btn-sm">' + (state.assetSecurityOpen ? '收起安全检查' : '安全检查') + '</button></div></div>';
     html += '<div id="asset-history-box"></div>';
+    html += '<div id="asset-security-box"></div>';
     html += '<div class="overview-stats">';
     html += statCard(s.repoCount || 0, '已感知仓库');
     html += statCard(s.okRepoCount || 0, '成功');
@@ -1816,6 +1823,8 @@
     if (exportBtn) { exportBtn.addEventListener('click', exportAssets); }
     var historyBtn = $('asset-history-btn');
     if (historyBtn) { historyBtn.addEventListener('click', toggleAssetHistory); }
+    var securityBtn = $('asset-security-btn');
+    if (securityBtn) { securityBtn.addEventListener('click', toggleAssetSecurity); }
     detail.querySelectorAll('.asset-tag-card').forEach(function (card) {
       card.addEventListener('click', function () {
         state.assetFilter.tag = card.getAttribute('data-tag') || '';
@@ -1853,6 +1862,7 @@
       modelKw.addEventListener('input', function (e) { state.assetModelKeyword = e.target.value || ''; state.assetModelLimit = 300; clearTimeout(mTimer); mTimer = setTimeout(reloadModelPage, 200); });
     }
     renderAssetHistory();
+    renderAssetSecurity();
     renderAssetEndpointRows();
     renderAssetModels();
   }
@@ -1897,6 +1907,59 @@
     renderAssetHistory();
   }
 
+  async function toggleAssetSecurity() {
+    state.assetSecurityOpen = !state.assetSecurityOpen;
+    if (state.assetSecurityOpen) {
+      state.assetSecurityError = '';
+      try { state.assetSecurity = await fetchAsset('security'); }
+      catch (e) { state.assetSecurityError = e.message || String(e); state.assetSecurity = null; }
+    }
+    var btn = $('asset-security-btn');
+    if (btn) { btn.textContent = state.assetSecurityOpen ? '收起安全检查' : '安全检查'; }
+    renderAssetSecurity();
+  }
+
+  function renderAssetSecurity() {
+    var box = $('asset-security-box');
+    if (!box) { return; }
+    if (!state.assetSecurityOpen) { box.innerHTML = ''; return; }
+    var html = '<div class="panel" style="margin:12px 0"><div class="panel-head"><div class="section-title">API 安全检查清单</div></div>';
+    if (state.assetSecurityError) {
+      html += '<div class="asset-warning">安全检查不可用：' + esc(state.assetSecurityError) + '</div></div>';
+      box.innerHTML = html;
+      return;
+    }
+    var r = state.assetSecurity;
+    if (!r) {
+      html += '<div class="muted" style="padding:10px">正在生成安全检查清单…</div></div>';
+      box.innerHTML = html;
+      return;
+    }
+    html += '<div style="padding:10px">';
+    html += '<div class="muted small" style="margin-bottom:8px">生成时间 ' + esc(r.generatedAt || '') + ' · 范围 ' + esc(r.scope || 'all') + ' · 接口 ' + (r.totalEndpoints || 0)
+      + ' · <span class="chip">通过 ' + (r.passCount || 0) + '</span> <span class="chip diff-chg">警告 ' + (r.warnCount || 0) + '</span> <span class="chip diff-del">不通过 ' + (r.failCount || 0) + '</span> <span class="chip">人工 ' + (r.manualCount || 0) + '</span></div>';
+    var statusLabel = { pass: '通过', warn: '警告', fail: '不通过', manual: '人工检查' };
+    var sevLabel = { high: '高', medium: '中', low: '低' };
+    (r.checks || []).forEach(function (c) {
+      var cls = c.status === 'fail' ? 'diff-del' : (c.status === 'warn' ? 'diff-chg' : '');
+      html += '<div class="overview-section" style="padding:8px 0;border-top:1px solid #eef0f3">';
+      html += '<div><span class="chip ' + cls + '">' + esc(statusLabel[c.status] || c.status || '') + '</span> '
+        + '<b>' + esc(c.title || c.id) + '</b> <span class="asset-muted">[' + esc(c.category || '') + ' · 严重度 ' + esc(sevLabel[c.severity] || c.severity || '') + (c.count ? ' · 命中 ' + c.count : '') + ']</span></div>';
+      if (c.description) { html += '<div class="small" style="margin-top:4px">' + esc(c.description) + '</div>'; }
+      if (c.remediation) { html += '<div class="asset-muted small" style="margin-top:2px">建议：' + esc(c.remediation) + '</div>'; }
+      if (c.evidence && c.evidence.length) {
+        html += '<div class="asset-tag-list" style="margin-top:4px">';
+        c.evidence.slice(0, 20).forEach(function (ev) { html += '<span class="chip">' + esc(ev) + '</span>'; });
+        if (c.evidence.length > 20) { html += '<span class="asset-muted">…其余 ' + (c.evidence.length - 20) + ' 条</span>'; }
+        html += '</div>';
+      }
+      html += '</div>';
+    });
+    (r.notes || []).forEach(function (n) { html += '<div class="muted small" style="margin-top:6px">注：' + esc(n) + '</div>'; });
+    html += '</div></div>';
+    box.innerHTML = html;
+  }
+
   function renderAssetHistory() {
     var box = $('asset-history-box');
     if (!box) { return; }
@@ -1939,12 +2002,26 @@
         h += '</div></div>';
         return h;
       }
+      function semanticDiff(title, items, cls) {
+        if (!items || !items.length) { return ''; }
+        var h = '<div style="margin-top:8px"><b>' + title + '（' + items.length + '）</b><div class="asset-tag-list" style="margin-top:4px">';
+        items.slice(0, 100).forEach(function (it) {
+          var text = (it.method || '') + ' ' + (it.path || '') + ' · ' + (it.detail || it.kind || '');
+          if (it.before || it.after) { text += ' [' + (it.before || '∅') + ' → ' + (it.after || '∅') + ']'; }
+          h += '<span class="chip ' + cls + '" title="' + esc(it.kind || '') + '">' + esc(it.repo ? it.repo + ' · ' + text : text) + '</span>';
+        });
+        if (items.length > 100) { h += '<span class="asset-muted">…其余 ' + (items.length - 100) + ' 条</span>'; }
+        h += '</div></div>';
+        return h;
+      }
+      html += semanticDiff('破坏性变更', diff.breakingChanges, 'diff-del') + semanticDiff('非破坏性变更', diff.nonBreakingChanges, 'diff-add');
       html += diffList('新增接口', diff.addedEndpoints, 'diff-add') + diffList('删除接口', diff.removedEndpoints, 'diff-del')
         + diffList('变更接口', diff.changedEndpoints, 'diff-chg') + diffList('新增模型', diff.addedModels, 'diff-add')
         + diffList('删除模型', diff.removedModels, 'diff-del') + diffList('变更模型', diff.changedModels, 'diff-chg');
       if (!diff.message && !(diff.addedEndpoints || []).length && !(diff.removedEndpoints || []).length
         && !(diff.changedEndpoints || []).length && !(diff.addedModels || []).length
-        && !(diff.removedModels || []).length && !(diff.changedModels || []).length) {
+        && !(diff.removedModels || []).length && !(diff.changedModels || []).length
+        && !(diff.breakingChanges || []).length && !(diff.nonBreakingChanges || []).length) {
         html += '<div class="muted">两份快照无差异。</div>';
       }
       html += '</div>';

@@ -320,6 +320,8 @@ public final class ApiAssetModels {
         private List<String> addedModels = new ArrayList<>();
         private List<String> removedModels = new ArrayList<>();
         private List<String> changedModels = new ArrayList<>();
+        private List<SemanticChange> breakingChanges = new ArrayList<>();
+        private List<SemanticChange> nonBreakingChanges = new ArrayList<>();
 
         public String getFromId() { return fromId; }
         public void setFromId(String fromId) { this.fromId = fromId; }
@@ -343,6 +345,16 @@ public final class ApiAssetModels {
         public void setRemovedModels(List<String> removedModels) { this.removedModels = removedModels; }
         public List<String> getChangedModels() { return changedModels; }
         public void setChangedModels(List<String> changedModels) { this.changedModels = changedModels; }
+        public List<SemanticChange> getBreakingChanges() { return breakingChanges; }
+        public void setBreakingChanges(List<SemanticChange> breakingChanges) {
+            this.breakingChanges = breakingChanges == null ? new ArrayList<>() : breakingChanges;
+        }
+        public List<SemanticChange> getNonBreakingChanges() { return nonBreakingChanges; }
+        public void setNonBreakingChanges(List<SemanticChange> nonBreakingChanges) {
+            this.nonBreakingChanges = nonBreakingChanges == null ? new ArrayList<>() : nonBreakingChanges;
+        }
+        public int getBreakingCount() { return breakingChanges == null ? 0 : breakingChanges.size(); }
+        public int getNonBreakingCount() { return nonBreakingChanges == null ? 0 : nonBreakingChanges.size(); }
     }
 
     /** 服务端分页结果。 */
@@ -360,4 +372,272 @@ public final class ApiAssetModels {
         public int getLimit() { return limit; }
         public void setLimit(int limit) { this.limit = limit; }
     }
+
+    /** 语义级变更（破坏性/非破坏性）。 */
+    public static class SemanticChange {
+        private String severity;
+        private String repo;
+        private String method;
+        private String path;
+        private String kind;
+        private String detail;
+        private String before = "";
+        private String after = "";
+
+        public SemanticChange() {
+        }
+
+        public SemanticChange(String severity, String repo, String method, String path,
+                              String kind, String detail, String before, String after) {
+            this.severity = severity;
+            this.repo = repo;
+            this.method = method;
+            this.path = path;
+            this.kind = kind;
+            this.detail = detail;
+            this.before = before == null ? "" : before;
+            this.after = after == null ? "" : after;
+        }
+
+        public String getSeverity() { return severity; }
+        public void setSeverity(String severity) { this.severity = severity; }
+        public String getRepo() { return repo; }
+        public void setRepo(String repo) { this.repo = repo; }
+        public String getMethod() { return method; }
+        public void setMethod(String method) { this.method = method; }
+        public String getPath() { return path; }
+        public void setPath(String path) { this.path = path; }
+        public String getKind() { return kind; }
+        public void setKind(String kind) { this.kind = kind; }
+        public String getDetail() { return detail; }
+        public void setDetail(String detail) { this.detail = detail; }
+        public String getBefore() { return before; }
+        public void setBefore(String before) { this.before = before; }
+        public String getAfter() { return after; }
+        public void setAfter(String after) { this.after = after; }
+    }
+
+    /** 接口参数契约（用于语义 diff 与校验）。 */
+    public static class ParamContract {
+        private String name;
+        private String in;
+        private boolean required;
+        private String type;
+
+        public String getName() { return name; }
+        public void setName(String name) { this.name = name; }
+        public String getIn() { return in; }
+        public void setIn(String in) { this.in = in; }
+        public boolean isRequired() { return required; }
+        public void setRequired(boolean required) { this.required = required; }
+        public String getType() { return type; }
+        public void setType(String type) { this.type = type; }
+    }
+
+    /** 展平后的字段契约。 */
+    public static class FieldContract {
+        private String path;
+        private String type;
+        private boolean required;
+
+        public FieldContract() {
+        }
+
+        public FieldContract(String path, String type, boolean required) {
+            this.path = path;
+            this.type = type;
+            this.required = required;
+        }
+
+        public String getPath() { return path; }
+        public void setPath(String path) { this.path = path; }
+        public String getType() { return type; }
+        public void setType(String type) { this.type = type; }
+        public boolean isRequired() { return required; }
+        public void setRequired(boolean required) { this.required = required; }
+    }
+
+    /** 单个接口的可持久化语义契约。 */
+    public static class EndpointContract {
+        private String repo;
+        private String method;
+        private String path;
+        private List<ParamContract> parameters = new ArrayList<>();
+        private boolean hasRequestBody;
+        private boolean requestBodyRequired;
+        private String requestRootType = "";
+        private List<FieldContract> requestFields = new ArrayList<>();
+        private String responseStatus = "";
+        private String responseRootType = "";
+        private List<FieldContract> responseFields = new ArrayList<>();
+        private List<String> responseCodes = new ArrayList<>();
+
+        public String getRepo() { return repo; }
+        public void setRepo(String repo) { this.repo = repo; }
+        public String getMethod() { return method; }
+        public void setMethod(String method) { this.method = method; }
+        public String getPath() { return path; }
+        public void setPath(String path) { this.path = path; }
+        public List<ParamContract> getParameters() { return parameters; }
+        public void setParameters(List<ParamContract> parameters) {
+            this.parameters = parameters == null ? new ArrayList<>() : parameters;
+        }
+        public boolean isHasRequestBody() { return hasRequestBody; }
+        public void setHasRequestBody(boolean hasRequestBody) { this.hasRequestBody = hasRequestBody; }
+        public boolean isRequestBodyRequired() { return requestBodyRequired; }
+        public void setRequestBodyRequired(boolean requestBodyRequired) { this.requestBodyRequired = requestBodyRequired; }
+        public String getRequestRootType() { return requestRootType; }
+        public void setRequestRootType(String requestRootType) { this.requestRootType = requestRootType; }
+        public List<FieldContract> getRequestFields() { return requestFields; }
+        public void setRequestFields(List<FieldContract> requestFields) {
+            this.requestFields = requestFields == null ? new ArrayList<>() : requestFields;
+        }
+        public String getResponseStatus() { return responseStatus; }
+        public void setResponseStatus(String responseStatus) { this.responseStatus = responseStatus; }
+        public String getResponseRootType() { return responseRootType; }
+        public void setResponseRootType(String responseRootType) { this.responseRootType = responseRootType; }
+        public List<FieldContract> getResponseFields() { return responseFields; }
+        public void setResponseFields(List<FieldContract> responseFields) {
+            this.responseFields = responseFields == null ? new ArrayList<>() : responseFields;
+        }
+        public List<String> getResponseCodes() { return responseCodes; }
+        public void setResponseCodes(List<String> responseCodes) {
+            this.responseCodes = responseCodes == null ? new ArrayList<>() : responseCodes;
+        }
+    }
+
+    /** 契约校验结果。 */
+    public static class ContractValidationResult {
+        private boolean valid;
+        private boolean matched;
+        private String message = "";
+        private String repo = "";
+        private String method = "";
+        private String path = "";
+        private String status = "";
+        private List<String> errors = new ArrayList<>();
+        private int checkedRequestFields;
+        private int checkedResponseFields;
+
+        public boolean isValid() { return valid; }
+        public void setValid(boolean valid) { this.valid = valid; }
+        public boolean isMatched() { return matched; }
+        public void setMatched(boolean matched) { this.matched = matched; }
+        public String getMessage() { return message; }
+        public void setMessage(String message) { this.message = message; }
+        public String getRepo() { return repo; }
+        public void setRepo(String repo) { this.repo = repo; }
+        public String getMethod() { return method; }
+        public void setMethod(String method) { this.method = method; }
+        public String getPath() { return path; }
+        public void setPath(String path) { this.path = path; }
+        public String getStatus() { return status; }
+        public void setStatus(String status) { this.status = status; }
+        public List<String> getErrors() { return errors; }
+        public void setErrors(List<String> errors) { this.errors = errors == null ? new ArrayList<>() : errors; }
+        public int getCheckedRequestFields() { return checkedRequestFields; }
+        public void setCheckedRequestFields(int checkedRequestFields) { this.checkedRequestFields = checkedRequestFields; }
+        public int getCheckedResponseFields() { return checkedResponseFields; }
+        public void setCheckedResponseFields(int checkedResponseFields) { this.checkedResponseFields = checkedResponseFields; }
+    }
+
+    /** API 安全检查清单项。 */
+    public static class SecurityCheckItem {
+        private String id;
+        private String category;
+        private String title;
+        private String severity;
+        private String status;
+        private String description;
+        private String remediation = "";
+        private int count;
+        private List<String> evidence = new ArrayList<>();
+
+        public String getId() { return id; }
+        public void setId(String id) { this.id = id; }
+        public String getCategory() { return category; }
+        public void setCategory(String category) { this.category = category; }
+        public String getTitle() { return title; }
+        public void setTitle(String title) { this.title = title; }
+        public String getSeverity() { return severity; }
+        public void setSeverity(String severity) { this.severity = severity; }
+        public String getStatus() { return status; }
+        public void setStatus(String status) { this.status = status; }
+        public String getDescription() { return description; }
+        public void setDescription(String description) { this.description = description; }
+        public String getRemediation() { return remediation; }
+        public void setRemediation(String remediation) { this.remediation = remediation; }
+        public int getCount() { return count; }
+        public void setCount(int count) { this.count = count; }
+        public List<String> getEvidence() { return evidence; }
+        public void setEvidence(List<String> evidence) { this.evidence = evidence == null ? new ArrayList<>() : evidence; }
+    }
+
+    /** API 安全检查报告。 */
+    public static class SecurityReport {
+        private String generatedAt;
+        private String repo = "";
+        private String scope = "all";
+        private int totalEndpoints;
+        private int passCount;
+        private int warnCount;
+        private int failCount;
+        private int manualCount;
+        private List<SecurityCheckItem> checks = new ArrayList<>();
+        private List<String> notes = new ArrayList<>();
+
+        public String getGeneratedAt() { return generatedAt; }
+        public void setGeneratedAt(String generatedAt) { this.generatedAt = generatedAt; }
+        public String getRepo() { return repo; }
+        public void setRepo(String repo) { this.repo = repo; }
+        public String getScope() { return scope; }
+        public void setScope(String scope) { this.scope = scope; }
+        public int getTotalEndpoints() { return totalEndpoints; }
+        public void setTotalEndpoints(int totalEndpoints) { this.totalEndpoints = totalEndpoints; }
+        public int getPassCount() { return passCount; }
+        public void setPassCount(int passCount) { this.passCount = passCount; }
+        public int getWarnCount() { return warnCount; }
+        public void setWarnCount(int warnCount) { this.warnCount = warnCount; }
+        public int getFailCount() { return failCount; }
+        public void setFailCount(int failCount) { this.failCount = failCount; }
+        public int getManualCount() { return manualCount; }
+        public void setManualCount(int manualCount) { this.manualCount = manualCount; }
+        public List<SecurityCheckItem> getChecks() { return checks; }
+        public void setChecks(List<SecurityCheckItem> checks) { this.checks = checks == null ? new ArrayList<>() : checks; }
+        public List<String> getNotes() { return notes; }
+        public void setNotes(List<String> notes) { this.notes = notes == null ? new ArrayList<>() : notes; }
+    }
+
+    /** Mock Server 生成结果。 */
+    public static class MockResult {
+        private boolean matched;
+        private int status = 200;
+        private String message = "";
+        private String repo = "";
+        private String method = "";
+        private String path = "";
+        private String matchedPath = "";
+        private String contentType = "application/json";
+        private Object body;
+
+        public boolean isMatched() { return matched; }
+        public void setMatched(boolean matched) { this.matched = matched; }
+        public int getStatus() { return status; }
+        public void setStatus(int status) { this.status = status; }
+        public String getMessage() { return message; }
+        public void setMessage(String message) { this.message = message; }
+        public String getRepo() { return repo; }
+        public void setRepo(String repo) { this.repo = repo; }
+        public String getMethod() { return method; }
+        public void setMethod(String method) { this.method = method; }
+        public String getPath() { return path; }
+        public void setPath(String path) { this.path = path; }
+        public String getMatchedPath() { return matchedPath; }
+        public void setMatchedPath(String matchedPath) { this.matchedPath = matchedPath; }
+        public String getContentType() { return contentType; }
+        public void setContentType(String contentType) { this.contentType = contentType; }
+        public Object getBody() { return body; }
+        public void setBody(Object body) { this.body = body; }
+    }
+
 }

@@ -366,6 +366,343 @@ class ApiAssetServiceTest {
         }
     }
 
+
+    @Test
+    @DisplayName("语义 diff 识别破坏性变更，Mock/契约校验/安全检查按契约工作")
+    @SuppressWarnings("unchecked")
+    void semanticDiffMockValidationAndSecurity() throws Exception {
+        String specV1 = """
+                {
+                  "openapi": "3.1.0",
+                  "info": {"title": "演示", "version": "1.0"},
+                  "security": [{"bearer": []}],
+                  "components": {
+                    "securitySchemes": {"bearer": {"type": "http", "scheme": "bearer"}},
+                    "schemas": {
+                      "Customer": {
+                        "type": "object",
+                        "properties": {"name": {"type": "string"}, "apiToken": {"type": "string"}},
+                        "required": ["name"]
+                      },
+                      "Order": {
+                        "type": "object",
+                        "properties": {
+                          "id": {"type": "string"},
+                          "name": {"type": "string"},
+                          "secret": {"type": "string"},
+                          "status": {"type": "string", "enum": ["OPEN", "CLOSED"]},
+                          "customer": {"$ref": "#/components/schemas/Customer"}
+                        },
+                        "required": ["id", "name"]
+                      },
+                      "CreateOrder": {
+                        "type": "object",
+                        "properties": {"name": {"type": "string"}, "qty": {"type": "integer"}},
+                        "required": ["name", "qty"]
+                      },
+                      "Error": {
+                        "type": "object",
+                        "properties": {"code": {"type": "integer"}, "message": {"type": "string"}}
+                      }
+                    }
+                  },
+                  "paths": {
+                    "/api/demo/orders": {
+                      "get": {
+                        "summary": "v1 查订单",
+                        "tags": ["demo"],
+                        "parameters": [
+                          {"name": "id", "in": "query", "required": true, "schema": {"type": "string"}}
+                        ],
+                        "responses": {
+                          "200": {"description": "ok", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Order"}}}}
+                        }
+                      },
+                      "post": {
+                        "summary": "建订单",
+                        "tags": ["demo"],
+                        "requestBody": {
+                          "required": true,
+                          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CreateOrder"}}}
+                        },
+                        "responses": {
+                          "200": {"description": "ok", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Order"}}}}
+                        }
+                      }
+                    },
+                    "/api/demo/orders/{id}": {
+                      "delete": {
+                        "summary": "删订单",
+                        "tags": ["demo"],
+                        "x-idempotent": true,
+                        "parameters": [
+                          {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}
+                        ],
+                        "responses": {
+                          "200": {"description": "ok", "content": {"application/json": {"schema": {"type": "object", "properties": {"ok": {"type": "boolean"}}}}}}
+                        }
+                      }
+                    },
+                    "/api/demo/legacy": {
+                      "get": {"summary": "旧接口", "tags": ["demo"], "responses": {"200": {"description": "ok"}}}
+                    },
+                    "/api/demo/unvalidated": {
+                      "get": {
+                        "summary": "无校验",
+                        "tags": ["demo"],
+                        "parameters": [{"name": "keyword", "in": "query"}],
+                        "responses": {"200": {"description": "ok"}}
+                      }
+                    },
+                    "/actuator/health": {
+                      "get": {
+                        "summary": "健康",
+                        "security": [],
+                        "responses": {"200": {"description": "ok", "content": {"application/json": {"schema": {"type": "object", "properties": {"status": {"type": "string"}}}}}}}
+                      }
+                    }
+                  }
+                }
+                """;
+        String specV2 = """
+                {
+                  "openapi": "3.1.0",
+                  "info": {"title": "演示", "version": "1.1"},
+                  "security": [{"bearer": []}],
+                  "components": {
+                    "securitySchemes": {"bearer": {"type": "http", "scheme": "bearer"}},
+                    "schemas": {
+                      "Customer": {
+                        "type": "object",
+                        "properties": {"name": {"type": "string"}, "apiToken": {"type": "string"}},
+                        "required": ["name"]
+                      },
+                      "Order": {
+                        "type": "object",
+                        "properties": {
+                          "id": {"type": "string"},
+                          "name": {"type": "integer"},
+                          "note": {"type": "string"},
+                          "status": {"type": "string", "enum": ["OPEN", "CLOSED"]},
+                          "customer": {"$ref": "#/components/schemas/Customer"}
+                        },
+                        "required": ["id", "name"]
+                      },
+                      "CreateOrder": {
+                        "type": "object",
+                        "properties": {"name": {"type": "string"}, "qty": {"type": "string"}},
+                        "required": ["name", "qty"]
+                      },
+                      "Error": {
+                        "type": "object",
+                        "properties": {"code": {"type": "integer"}, "message": {"type": "string"}}
+                      }
+                    }
+                  },
+                  "paths": {
+                    "/api/demo/orders": {
+                      "get": {
+                        "summary": "v2 查订单",
+                        "tags": ["demo"],
+                        "parameters": [
+                          {"name": "id", "in": "query", "required": true, "schema": {"type": "integer"}},
+                          {"name": "force", "in": "query", "required": true, "schema": {"type": "boolean"}}
+                        ],
+                        "responses": {
+                          "200": {"description": "ok", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Order"}}}},
+                          "404": {"description": "not found", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
+                        }
+                      },
+                      "post": {
+                        "summary": "建订单 v2",
+                        "tags": ["demo"],
+                        "requestBody": {
+                          "required": true,
+                          "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CreateOrder"}}}
+                        },
+                        "responses": {
+                          "200": {"description": "ok", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Order"}}}}
+                        }
+                      }
+                    },
+                    "/api/demo/orders/{id}": {
+                      "delete": {
+                        "summary": "删订单",
+                        "tags": ["demo"],
+                        "x-idempotent": true,
+                        "parameters": [
+                          {"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}
+                        ],
+                        "responses": {
+                          "200": {"description": "ok", "content": {"application/json": {"schema": {"type": "object", "properties": {"ok": {"type": "boolean"}}}}}}
+                        }
+                      }
+                    },
+                    "/api/demo/extra": {
+                      "get": {"summary": "新接口", "tags": ["demo"], "responses": {"200": {"description": "ok"}}}
+                    },
+                    "/api/demo/unvalidated": {
+                      "get": {
+                        "summary": "无校验",
+                        "tags": ["demo"],
+                        "parameters": [{"name": "keyword", "in": "query"}],
+                        "responses": {"200": {"description": "ok"}}
+                      }
+                    },
+                    "/actuator/health": {
+                      "get": {
+                        "summary": "健康",
+                        "security": [],
+                        "responses": {"200": {"description": "ok", "content": {"application/json": {"schema": {"type": "object", "properties": {"status": {"type": "string"}}}}}}}
+                      }
+                    }
+                  }
+                }
+                """;
+        String[] body = {specV1};
+        HttpServer server = startServer(exchange -> {
+            if ("/api/meta/openapi.json".equals(exchange.getRequestURI().getPath())) {
+                respond(exchange, 200, body[0]);
+            } else {
+                respond(exchange, 404, "{}");
+            }
+        });
+        Path dir = Files.createTempDirectory("zmeta-asset-semantic-test");
+        try {
+            ApiAssetProperties props = baseProps();
+            props.setRepos(List.of("demo=" + baseUrl(server)));
+            props.setHistoryEnabled(true);
+            props.setHistoryDir(dir.toString());
+            props.setHistoryLimit(10);
+            ApiAssetService service = new ApiAssetService(props, new MockEnvironment(), null);
+            service.overview();
+            body[0] = specV2;
+            service.refresh();
+
+            ApiAssetModels.DiffResult diff = service.diff("", "");
+            List<String> breakingKinds = new ArrayList<>();
+            for (ApiAssetModels.SemanticChange c : diff.getBreakingChanges()) breakingKinds.add(c.getKind());
+            List<String> nonBreakingKinds = new ArrayList<>();
+            for (ApiAssetModels.SemanticChange c : diff.getNonBreakingChanges()) nonBreakingKinds.add(c.getKind());
+            assertTrue(breakingKinds.contains("endpoint_removed"), breakingKinds.toString());
+            assertTrue(breakingKinds.contains("param_type_changed"), breakingKinds.toString());
+            assertTrue(breakingKinds.contains("param_added_required"), breakingKinds.toString());
+            assertTrue(breakingKinds.contains("response_field_removed"), breakingKinds.toString());
+            assertTrue(breakingKinds.contains("response_field_type_changed"), breakingKinds.toString());
+            assertTrue(breakingKinds.contains("request_field_type_changed"), breakingKinds.toString());
+            assertTrue(breakingKinds.contains("model_field_removed"), breakingKinds.toString());
+            assertTrue(breakingKinds.contains("model_field_type_changed"), breakingKinds.toString());
+            assertTrue(nonBreakingKinds.contains("endpoint_added"), nonBreakingKinds.toString());
+            assertTrue(nonBreakingKinds.contains("response_code_added"), nonBreakingKinds.toString());
+            assertTrue(nonBreakingKinds.contains("response_field_added"), nonBreakingKinds.toString());
+            assertTrue(nonBreakingKinds.contains("model_field_added"), nonBreakingKinds.toString());
+            assertEquals(diff.getBreakingChanges().size(), diff.getBreakingCount());
+            assertEquals(diff.getNonBreakingChanges().size(), diff.getNonBreakingCount());
+
+            ApiAssetModels.MockResult mock = service.mock("demo", "GET", "/api/demo/orders", null);
+            assertTrue(mock.isMatched());
+            assertEquals(200, mock.getStatus());
+            Map<String, Object> mockBody = (Map<String, Object>) mock.getBody();
+            assertEquals("string", mockBody.get("id"));
+            assertEquals(0, mockBody.get("name"));
+            assertEquals("string", mockBody.get("note"));
+            assertEquals("OPEN", mockBody.get("status"));
+            Map<String, Object> customer = (Map<String, Object>) mockBody.get("customer");
+            assertEquals("string", customer.get("name"));
+            assertEquals("string", customer.get("apiToken"));
+
+            ApiAssetModels.MockResult mock404 = service.mock("demo", "GET", "/api/demo/orders", 404);
+            assertTrue(mock404.isMatched());
+            assertEquals(404, mock404.getStatus());
+            Map<String, Object> errBody = (Map<String, Object>) mock404.getBody();
+            assertEquals(0, errBody.get("code"));
+            assertFalse(service.mock("demo", "GET", "/api/demo/nope", null).isMatched());
+            assertEquals(404, service.mock("demo", "GET", "/api/demo/orders", 500).getStatus());
+
+            Map<String, Object> validResp = new LinkedHashMap<>();
+            validResp.put("repo", "demo");
+            validResp.put("method", "GET");
+            validResp.put("path", "/api/demo/orders");
+            validResp.put("status", 200);
+            Map<String, Object> goodBody = new LinkedHashMap<>();
+            goodBody.put("id", "o1");
+            goodBody.put("name", 5);
+            goodBody.put("status", "OPEN");
+            goodBody.put("customer", Map.of("name", "c"));
+            validResp.put("body", goodBody);
+            ApiAssetModels.ContractValidationResult ok = service.validateContract(validResp);
+            assertTrue(ok.isValid(), ok.getErrors().toString());
+            assertTrue(ok.isMatched());
+            assertEquals("200", ok.getStatus());
+            assertTrue(ok.getCheckedResponseFields() >= 4);
+            Map<String, Object> nullableCustomer = new LinkedHashMap<>();
+            nullableCustomer.put("name", "c");
+            nullableCustomer.put("apiToken", null);
+            Map<String, Object> nullBody = new LinkedHashMap<>(goodBody);
+            nullBody.put("note", null);
+            nullBody.put("customer", nullableCustomer);
+            Map<String, Object> nullCheck = new LinkedHashMap<>(validResp);
+            nullCheck.put("body", nullBody);
+            assertTrue(service.validateContract(nullCheck).isValid());
+
+            Map<String, Object> badResp = new LinkedHashMap<>(validResp);
+            badResp.put("body", Map.of("name", "bad", "status", "NOPE", "customer", Map.of("apiToken", "x")));
+            ApiAssetModels.ContractValidationResult bad = service.validateContract(badResp);
+            assertFalse(bad.isValid());
+            String errorText = String.join(" | ", bad.getErrors());
+            assertTrue(errorText.contains("$.id: 缺少必填字段"), errorText);
+            assertTrue(errorText.contains("$.name: 期望类型 integer"), errorText);
+            assertTrue(errorText.contains("$.status: 值不在枚举范围"), errorText);
+            assertTrue(errorText.contains("$.customer.name: 缺少必填字段"), errorText);
+
+            Map<String, Object> reqCheck = new LinkedHashMap<>();
+            reqCheck.put("repo", "demo");
+            reqCheck.put("method", "POST");
+            reqCheck.put("path", "/api/demo/orders");
+            reqCheck.put("requestBody", Map.of("name", "abc", "qty", "3"));
+            assertTrue(service.validateContract(reqCheck).isValid());
+            reqCheck.put("requestBody", Map.of("qty", 3));
+            ApiAssetModels.ContractValidationResult badReq = service.validateContract(reqCheck);
+            assertFalse(badReq.isValid());
+            String reqText = String.join(" | ", badReq.getErrors());
+            assertTrue(reqText.contains("缺少必填字段"), reqText);
+            assertTrue(reqText.contains("期望类型 string"), reqText);
+
+            Map<String, Object> noMatch = new LinkedHashMap<>();
+            noMatch.put("repo", "demo");
+            noMatch.put("method", "GET");
+            noMatch.put("path", "/api/demo/nope");
+            assertFalse(service.validateContract(noMatch).isMatched());
+
+            ApiAssetModels.SecurityReport report = service.securityReport("demo");
+            assertEquals("demo", report.getRepo());
+            assertEquals("repo", report.getScope());
+            assertTrue(report.getTotalEndpoints() >= 5);
+            assertEquals(3, report.getFailCount());
+            assertEquals(1, report.getWarnCount());
+            assertEquals(5, report.getManualCount());
+            Map<String, ApiAssetModels.SecurityCheckItem> byId = new LinkedHashMap<>();
+            for (ApiAssetModels.SecurityCheckItem item : report.getChecks()) byId.put(item.getId(), item);
+            assertEquals("pass", byId.get("security-schemes").getStatus());
+            assertEquals("fail", byId.get("endpoint-auth").getStatus());
+            assertEquals(1, byId.get("endpoint-auth").getCount());
+            assertEquals("fail", byId.get("sensitive-routes").getStatus());
+            assertTrue(byId.get("sensitive-routes").getEvidence().get(0).contains("/actuator/health"));
+            assertEquals("fail", byId.get("sensitive-response-fields").getStatus());
+            assertTrue(byId.get("sensitive-response-fields").getEvidence().stream().anyMatch(e -> e.contains("apiToken")));
+            assertEquals("warn", byId.get("input-validation").getStatus());
+            assertTrue(byId.get("input-validation").getEvidence().get(0).contains("/api/demo/unvalidated"));
+            assertEquals("pass", byId.get("idempotency").getStatus());
+            assertEquals("manual", byId.get("transport-https").getStatus());
+        } finally {
+            try (Stream<Path> walk = Files.walk(dir)) {
+                walk.sorted(Comparator.reverseOrder()).forEach(p -> {
+                    try { Files.deleteIfExists(p); } catch (Exception ignored) { }
+                });
+            }
+        }
+    }
+
     private ApiAssetProperties baseProps() {
         ApiAssetProperties props = new ApiAssetProperties();
         props.setIncludeSelf(false);

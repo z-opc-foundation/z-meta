@@ -7,6 +7,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.MediaType;
 import org.springframework.mock.env.MockEnvironment;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -112,6 +113,29 @@ class ApiAssetControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.overview.summary.repoCount").value(1))
                 .andExpect(jsonPath("$.data.endpoints.length()").value(1));
+    }
+
+    @Test
+    @DisplayName("契约校验与安全检查接口可经 HTTP 访问")
+    void contractValidateAndSecurity() throws Exception {
+        mockMvc.perform(post("/api/meta/assets/contract/validate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"repo\":\"demo\",\"method\":\"GET\",\"path\":\"/ping\",\"body\":{}}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.matched").value(true))
+                .andExpect(jsonPath("$.data.valid").value(true));
+        mockMvc.perform(post("/api/meta/assets/contract/validate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"repo\":\"demo\",\"method\":\"GET\",\"path\":\"/missing\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.matched").value(false))
+                .andExpect(jsonPath("$.data.message").isNotEmpty());
+        mockMvc.perform(get("/api/meta/assets/security").param("repo", "demo"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.repo").value("demo"))
+                .andExpect(jsonPath("$.data.totalEndpoints").value(1))
+                .andExpect(jsonPath("$.data.checks[?(@.id=='manual')]").doesNotExist())
+                .andExpect(jsonPath("$.data.checks[?(@.id=='transport-https')].status").value("manual"));
     }
 
     private static void respond(HttpExchange exchange, String body) throws IOException {

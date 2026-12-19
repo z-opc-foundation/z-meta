@@ -1,6 +1,7 @@
 package com.zifang.z.meta.web.asset;
 
 import com.fasterxml.jackson.databind.DeserializationFeature;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zifang.z.meta.core.openapi.OpenApiDocumentGenerator;
 import org.springframework.beans.factory.ObjectProvider;
@@ -31,6 +32,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -245,10 +247,18 @@ public class ApiAssetService {
         List<ApiAssetModels.RepoAsset> repos = new ArrayList<>();
         List<ApiAssetModels.EndpointAsset> endpoints = new ArrayList<>();
         List<ApiAssetModels.ModelAsset> models = new ArrayList<>();
+        Map<String, RawEndpoint> rawEndpoints = new LinkedHashMap<>();
+        Map<String, ApiAssetModels.EndpointContract> contracts = new LinkedHashMap<>();
+        Map<String, Map<String, Object>> securitySchemesByRepo = new LinkedHashMap<>();
         for (ParsedRepo pr : parsed) {
             repos.add(pr.repo);
             endpoints.addAll(pr.endpoints);
             models.addAll(pr.models);
+            rawEndpoints.putAll(pr.rawEndpoints);
+            contracts.putAll(pr.contracts);
+            if (pr.repo.getName() != null) {
+                securitySchemesByRepo.put(pr.repo.getName(), pr.securitySchemes);
+            }
         }
 
         ApiAssetModels.Overview overview = new ApiAssetModels.Overview();
@@ -325,7 +335,7 @@ public class ApiAssetService {
         overview.setSummary(summary);
         overview.setMethods(methods);
         overview.setTags(tagStats);
-        return new Snapshot(overview, endpoints, models);
+        return new Snapshot(overview, endpoints, models, rawEndpoints, contracts, securitySchemesByRepo);
     }
 
     private void addExplicitTarget(String entry, List<Target> targets, Set<String> keys) {
@@ -653,6 +663,13 @@ public class ApiAssetService {
         Map<String, String> methodMeta = methodMeta(spec);
         Map<String, Boolean> idempotentMeta = methodIdempotent(spec);
 
+        Map<String, Object> componentSchemas = mapOf(mapOf(spec.get("components")).get("schemas"));
+        if (componentSchemas.isEmpty()) componentSchemas = mapOf(spec.get("definitions"));
+        Map<String, Object> securitySchemes = mapOf(mapOf(spec.get("components")).get("securitySchemes"));
+        if (securitySchemes.isEmpty()) securitySchemes = mapOf(spec.get("securityDefinitions"));
+        List<Object> globalSecurity = opSecurityList(spec.get("security"));
+        basePr.securitySchemes = securitySchemes;
+
         Map<String, Object> paths = mapOf(spec.get("paths"));
         for (Map.Entry<String, Object> pe : paths.entrySet()) {
             String path = pe.getKey();
@@ -690,11 +707,39 @@ public class ApiAssetService {
                 e.setHasRequestBody(op.get("requestBody") != null);
                 e.setResponseCodes(new ArrayList<>(mapOf(op.get("responses")).keySet()));
                 pr.endpoints.add(e);
+
+                RawEndpoint raw = new RawEndpoint();
+                raw.repo = e.getRepo();
+                raw.method = e.getMethod();
+                raw.path = e.getPath();
+                raw.components = componentSchemas;
+                List<Object> opSecurity = opSecurityList(op.get("security"));
+                if (op.containsKey("security")) {
+                    raw.secured = !opSecurity.isEmpty();
+                } else {
+                    raw.secured = !globalSecurity.isEmpty();
+                }
+                Map<String, Object> rb = mapOf(op.get("requestBody"));
+                Map<String, Object> reqSchema = firstContentSchema(rb);
+                if (reqSchema.isEmpty()) reqSchema = swaggerBodySchema(op);
+                raw.requestSchema = reqSchema;
+                raw.requestBodySchema = reqSchema;
+                raw.requestBodyRequired = !rb.isEmpty() && bool(rb.get("required"));
+                raw.hasInputConstraints = opHasConstraints(op, componentSchemas) || schemaHasConstraints(reqSchema, componentSchemas, 0);
+                Map<String, Object> responses = mapOf(op.get("responses"));
+                for (Map.Entry<String, Object> re : responses.entrySet()) {
+                    Map<String, Object> resp = mapOf(re.getValue());
+                    Map<String, Object> schema = firstContentSchema(resp);
+                    if (schema.isEmpty()) schema = mapOf(resp.get("schema"));
+                    if (!schema.isEmpty()) raw.responseSchemas.put(re.getKey(), schema);
+                }
+                String epKey = endpointKeyFor(e);
+                pr.rawEndpoints.put(epKey, raw);
+                pr.contracts.put(epKey, buildContract(e, raw, op));
             }
         }
 
-        Map<String, Object> schemas = mapOf(mapOf(spec.get("components")).get("schemas"));
-        if (schemas.isEmpty()) schemas = mapOf(spec.get("definitions"));
+        Map<String, Object> schemas = componentSchemas;
         if (!schemas.isEmpty()) {
             for (Map.Entry<String, Object> se : schemas.entrySet()) {
                 Map<String, Object> schema = mapOf(se.getValue());
@@ -744,6 +789,7 @@ public class ApiAssetService {
         }
         List<ParsedRepo> out = new ArrayList<>(groups.values());
         for (ParsedRepo gp : out) {
+            gp.securitySchemes = securitySchemes;
             finalizeParsedRepo(gp);
         }
         return out;
@@ -1084,6 +1130,7 @@ public class ApiAssetService {
         Collections.sort(diff.getAddedModels());
         Collections.sort(diff.getRemovedModels());
         Collections.sort(diff.getChangedModels());
+        applySemanticDiff(diff, a, b);
         return diff;
     }
 
@@ -1096,6 +1143,1086 @@ public class ApiAssetService {
         out.put("models", s.models);
         return out;
     }
+
+    // ---------- semantic contract, mock, validation & security ----------
+
+    private static String endpointKeyFor(ApiAssetModels.EndpointAsset e) {
+        return nullToEmpty(e.getRepo()) + " " + nullToEmpty(e.getMethod()) + " " + nullToEmpty(e.getPath());
+    }
+
+    private static List<Object> opSecurityList(Object raw) {
+        return raw instanceof List ? listOf(raw) : Collections.emptyList();
+    }
+
+    private static Map<String, Object> firstContentSchema(Map<String, Object> holder) {
+        Map<String, Object> content = mapOf(holder.get("content"));
+        for (Object mediaObj : content.values()) {
+            Map<String, Object> schema = mapOf(mapOf(mediaObj).get("schema"));
+            if (!schema.isEmpty()) return schema;
+        }
+        return Collections.emptyMap();
+    }
+
+    private static Map<String, Object> swaggerBodySchema(Map<String, Object> op) {
+        List<Object> params = listOf(op.get("parameters"));
+        for (Object po : params) {
+            Map<String, Object> p = mapOf(po);
+            if ("body".equalsIgnoreCase(str(p.get("in")))) {
+                Map<String, Object> schema = mapOf(p.get("schema"));
+                if (!schema.isEmpty()) return schema;
+            }
+        }
+        Map<String, Object> props = new LinkedHashMap<>();
+        List<String> required = new ArrayList<>();
+        for (Object po : params) {
+            Map<String, Object> p = mapOf(po);
+            if (!"formData".equalsIgnoreCase(str(p.get("in")))) continue;
+            String name = str(p.get("name"));
+            if (name.isEmpty()) continue;
+            Map<String, Object> prop = new LinkedHashMap<>();
+            String type = str(p.get("type"));
+            prop.put("type", type.isEmpty() ? "string" : type);
+            Object format = p.get("format");
+            if (format != null) prop.put("format", format);
+            Object desc = p.get("description");
+            if (desc != null) prop.put("description", desc);
+            props.put(name, prop);
+            if (bool(p.get("required"))) required.add(name);
+        }
+        if (props.isEmpty()) return Collections.emptyMap();
+        Map<String, Object> schema = new LinkedHashMap<>();
+        schema.put("type", "object");
+        schema.put("properties", props);
+        if (!required.isEmpty()) schema.put("required", required);
+        return schema;
+    }
+
+    private ApiAssetModels.EndpointContract buildContract(ApiAssetModels.EndpointAsset e, RawEndpoint raw,
+                                                           Map<String, Object> op) {
+        ApiAssetModels.EndpointContract c = new ApiAssetModels.EndpointContract();
+        c.setRepo(e.getRepo());
+        c.setMethod(e.getMethod());
+        c.setPath(e.getPath());
+        c.setHasRequestBody(!raw.requestSchema.isEmpty() || e.isHasRequestBody());
+        c.setRequestBodyRequired(raw.requestBodyRequired);
+        c.setRequestRootType(rootType(raw.requestSchema, raw.components));
+        c.setRequestFields(flattenSchema(raw.requestSchema, raw.components));
+        List<ApiAssetModels.ParamContract> params = new ArrayList<>();
+        for (Object po : listOf(op.get("parameters"))) {
+            Map<String, Object> p = mapOf(po);
+            String in = str(p.get("in"));
+            if ("body".equalsIgnoreCase(in)) continue;
+            ApiAssetModels.ParamContract pc = new ApiAssetModels.ParamContract();
+            pc.setName(str(p.get("name")));
+            pc.setIn(in.isEmpty() ? "query" : in);
+            pc.setRequired(bool(p.get("required")) || "path".equalsIgnoreCase(in));
+            Map<String, Object> pschema = mapOf(p.get("schema"));
+            if (pschema.isEmpty()) pschema = p;
+            pc.setType(typeSignature(pschema, raw.components, 0, new HashSet<>()));
+            params.add(pc);
+        }
+        c.setParameters(params);
+        c.setResponseCodes(new ArrayList<>(raw.responseSchemas.keySet()));
+        String status = pickSuccessStatus(raw.responseSchemas);
+        c.setResponseStatus(status);
+        Map<String, Object> respSchema = status.isEmpty() ? Collections.emptyMap() : raw.responseSchemas.get(status);
+        c.setResponseRootType(rootType(respSchema, raw.components));
+        c.setResponseFields(flattenSchema(respSchema, raw.components));
+        return c;
+    }
+
+    private static String pickSuccessStatus(Map<String, Map<String, Object>> responses) {
+        if (responses == null || responses.isEmpty()) return "";
+        if (responses.containsKey("200")) return "200";
+        for (String code : responses.keySet()) {
+            if (code.startsWith("2")) return code;
+        }
+        return responses.keySet().iterator().next();
+    }
+
+    private static Map<String, Object> resolveRef(Map<String, Object> schema, Map<String, Object> components) {
+        if (schema == null || schema.isEmpty()) return Collections.emptyMap();
+        Object refObj = schema.get("$ref");
+        if (refObj == null) return schema;
+        String ref = str(refObj);
+        String name = ref.substring(ref.lastIndexOf('/') + 1);
+        Map<String, Object> target = mapOf(components.get(name));
+        if (target.isEmpty()) return schema;
+        Map<String, Object> merged = new LinkedHashMap<>(target);
+        for (Map.Entry<String, Object> en : schema.entrySet()) {
+            if (!"$ref".equals(en.getKey())) merged.putIfAbsent(en.getKey(), en.getValue());
+        }
+        return merged;
+    }
+
+    private static String rootType(Map<String, Object> schema, Map<String, Object> components) {
+        if (schema == null || schema.isEmpty()) return "";
+        Object ref = schema.get("$ref");
+        if (ref != null) {
+            String r = str(ref);
+            return "$ref:" + r.substring(r.lastIndexOf('/') + 1);
+        }
+        return typeSignature(schema, components, 0, new HashSet<>());
+    }
+
+    private static String typeSignature(Map<String, Object> schema, Map<String, Object> components,
+                                        int depth, Set<String> stack) {
+        if (schema == null || schema.isEmpty() || depth > 8) return "";
+        Object ref = schema.get("$ref");
+        if (ref != null) {
+            String name = str(ref);
+            name = name.substring(name.lastIndexOf('/') + 1);
+            if (!stack.add(name)) return "object";
+            try {
+                return typeSignature(resolveRef(schema, components), components, depth + 1, stack);
+            } finally {
+                stack.remove(name);
+            }
+        }
+        Object enumVal = schema.get("enum");
+        if (enumVal instanceof List && !((List<?>) enumVal).isEmpty()) {
+            List<String> vals = new ArrayList<>();
+            for (Object v : (List<?>) enumVal) vals.add(str(v));
+            String t = str(schema.get("type"));
+            return (t.isEmpty() || "string".equals(t) ? "enum" : t + ":enum") + "{" + String.join("|", vals) + "}";
+        }
+        Object typeObj = schema.get("type");
+        String type = "";
+        if (typeObj instanceof List) {
+            for (Object to : (List<?>) typeObj) {
+                String ts = str(to);
+                if (!ts.isEmpty() && !"null".equals(ts)) {
+                    type = ts;
+                    break;
+                }
+            }
+        } else {
+            type = str(typeObj);
+        }
+        if (type.isEmpty()) {
+            if (schema.get("properties") instanceof Map) type = "object";
+            else if (schema.get("items") instanceof Map) type = "array";
+            else return "object";
+        }
+        if ("array".equals(type)) {
+            Map<String, Object> items = mapOf(schema.get("items"));
+            String itemType = items.isEmpty() ? "object" : typeSignature(items, components, depth + 1, stack);
+            return "array<" + (itemType.isEmpty() ? "object" : itemType) + ">";
+        }
+        return type;
+    }
+
+    private static List<ApiAssetModels.FieldContract> flattenSchema(Map<String, Object> schema,
+                                                                     Map<String, Object> components) {
+        LinkedHashMap<String, ApiAssetModels.FieldContract> out = new LinkedHashMap<>();
+        flattenInto(schema, components, "", false, 0, new HashSet<>(), out);
+        return new ArrayList<>(out.values());
+    }
+
+    private static void flattenInto(Map<String, Object> schema, Map<String, Object> components, String prefix,
+                                    boolean required, int depth, Set<String> stack,
+                                    LinkedHashMap<String, ApiAssetModels.FieldContract> out) {
+        if (schema == null || schema.isEmpty() || depth > 4 || out.size() >= 150) return;
+        Object refObj = schema.get("$ref");
+        if (refObj != null) {
+            String name = str(refObj);
+            name = name.substring(name.lastIndexOf('/') + 1);
+            if (!stack.add(name)) return;
+            try {
+                Map<String, Object> resolved = resolveRef(schema, components);
+                flattenInto(resolved, components, prefix, required, depth, stack, out);
+            } finally {
+                stack.remove(name);
+            }
+            return;
+        }
+        Object allOf = schema.get("allOf");
+        if (allOf instanceof List) {
+            for (Object sub : (List<?>) allOf) {
+                flattenInto(mapOf(sub), components, prefix, required, depth, stack, out);
+            }
+        }
+        Map<String, Object> props = mapOf(schema.get("properties"));
+        List<String> reqList = stringList(schema.get("required"));
+        if (!props.isEmpty()) {
+            for (Map.Entry<String, Object> pe : props.entrySet()) {
+                if (out.size() >= 150) return;
+                String name = pe.getKey();
+                String path = prefix.isEmpty() ? name : prefix + "." + name;
+                Map<String, Object> propSchema = mapOf(pe.getValue());
+                String type = typeSignature(propSchema, components, 0, new HashSet<>());
+                if (type.isEmpty()) type = "object";
+                boolean req = reqList.contains(name);
+                out.putIfAbsent(path, new ApiAssetModels.FieldContract(path, type, req));
+                flattenInto(propSchema, components, path, req, depth + 1, stack, out);
+            }
+            return;
+        }
+        Map<String, Object> items = mapOf(schema.get("items"));
+        if (!items.isEmpty()) {
+            flattenInto(items, components, prefix.isEmpty() ? "[]" : prefix + "[]", false, depth + 1, stack, out);
+        }
+    }
+
+    private void applySemanticDiff(ApiAssetModels.DiffResult diff, StoredSnapshot a, StoredSnapshot b) {
+        List<ApiAssetModels.SemanticChange> all = new ArrayList<>();
+        for (String key : diff.getRemovedEndpoints()) {
+            all.add(changeFromKey("breaking", key, "endpoint_removed", "接口已删除", "", ""));
+        }
+        for (String key : diff.getAddedEndpoints()) {
+            all.add(changeFromKey("non-breaking", key, "endpoint_added", "新增接口", "", ""));
+        }
+        Map<String, ApiAssetModels.EndpointContract> ac = a.getContracts() == null
+                ? Collections.emptyMap() : a.getContracts();
+        Map<String, ApiAssetModels.EndpointContract> bc = b.getContracts() == null
+                ? Collections.emptyMap() : b.getContracts();
+        for (String key : diff.getChangedEndpoints()) {
+            ApiAssetModels.EndpointContract ca = ac.get(key);
+            ApiAssetModels.EndpointContract cb = bc.get(key);
+            if (ca == null || cb == null) continue;
+            compareContracts(key, ca, cb, all);
+        }
+        Map<String, ApiAssetModels.ModelAsset> am = new LinkedHashMap<>();
+        if (a.getModels() != null) for (ApiAssetModels.ModelAsset m : a.getModels()) am.put(modelKey(m), m);
+        Map<String, ApiAssetModels.ModelAsset> bm = new LinkedHashMap<>();
+        if (b.getModels() != null) for (ApiAssetModels.ModelAsset m : b.getModels()) bm.put(modelKey(m), m);
+        for (Map.Entry<String, ApiAssetModels.ModelAsset> en : bm.entrySet()) {
+            ApiAssetModels.ModelAsset oldM = am.get(en.getKey());
+            if (oldM == null) continue;
+            Map<String, ApiAssetModels.ModelFieldAsset> oldF = new LinkedHashMap<>();
+            if (oldM.getFields() != null) for (ApiAssetModels.ModelFieldAsset f : oldM.getFields()) oldF.put(f.getFieldName(), f);
+            Map<String, ApiAssetModels.ModelFieldAsset> newF = new LinkedHashMap<>();
+            if (en.getValue().getFields() != null) for (ApiAssetModels.ModelFieldAsset f : en.getValue().getFields()) newF.put(f.getFieldName(), f);
+            String[] seg = splitKey(en.getKey());
+            for (Map.Entry<String, ApiAssetModels.ModelFieldAsset> fe : oldF.entrySet()) {
+                ApiAssetModels.ModelFieldAsset nf = newF.get(fe.getKey());
+                if (nf == null) {
+                    all.add(new ApiAssetModels.SemanticChange("breaking", seg[0], "MODEL", seg[1],
+                            "model_field_removed", "模型删除字段 " + fe.getKey(),
+                            nullToEmpty(fe.getValue().getType()), ""));
+                } else if (!nullToEmpty(fe.getValue().getType()).equals(nullToEmpty(nf.getType()))) {
+                    all.add(new ApiAssetModels.SemanticChange("breaking", seg[0], "MODEL", seg[1],
+                            "model_field_type_changed", "模型字段类型变更 " + fe.getKey(),
+                            nullToEmpty(fe.getValue().getType()), nullToEmpty(nf.getType())));
+                }
+            }
+            for (Map.Entry<String, ApiAssetModels.ModelFieldAsset> fe : newF.entrySet()) {
+                if (!oldF.containsKey(fe.getKey())) {
+                    all.add(new ApiAssetModels.SemanticChange("non-breaking", seg[0], "MODEL", seg[1],
+                            "model_field_added", "模型新增字段 " + fe.getKey(),
+                            "", nullToEmpty(fe.getValue().getType())));
+                }
+            }
+        }
+        Collections.sort(all, Comparator.comparing((ApiAssetModels.SemanticChange c) -> "breaking".equals(c.getSeverity()) ? 0 : 1)
+                .thenComparing(c -> nullToEmpty(c.getRepo()))
+                .thenComparing(c -> nullToEmpty(c.getMethod()))
+                .thenComparing(c -> nullToEmpty(c.getPath()))
+                .thenComparing(c -> nullToEmpty(c.getKind())));
+        for (ApiAssetModels.SemanticChange c : all) {
+            if ("breaking".equals(c.getSeverity())) diff.getBreakingChanges().add(c);
+            else diff.getNonBreakingChanges().add(c);
+        }
+    }
+
+    private static String[] splitKey(String key) {
+        String[] parts = nullToEmpty(key).split(" ", 3);
+        String repo = parts.length > 0 ? parts[0] : "";
+        String method = parts.length > 1 ? parts[1] : "";
+        String path = parts.length > 2 ? parts[2] : "";
+        return new String[]{repo, method, path};
+    }
+
+    private static ApiAssetModels.SemanticChange changeFromKey(String severity, String key, String kind,
+                                                                String detail, String before, String after) {
+        String[] seg = splitKey(key);
+        return new ApiAssetModels.SemanticChange(severity, seg[0], seg[1], seg[2], kind, detail, before, after);
+    }
+
+    private void compareContracts(String key, ApiAssetModels.EndpointContract a,
+                                  ApiAssetModels.EndpointContract b, List<ApiAssetModels.SemanticChange> out) {
+        String[] seg = splitKey(key);
+        String repo = seg[0], method = seg[1], path = seg[2];
+        Map<String, ApiAssetModels.ParamContract> ap = new LinkedHashMap<>();
+        for (ApiAssetModels.ParamContract p : a.getParameters()) ap.put(nullToEmpty(p.getIn()) + " " + nullToEmpty(p.getName()), p);
+        Map<String, ApiAssetModels.ParamContract> bp = new LinkedHashMap<>();
+        for (ApiAssetModels.ParamContract p : b.getParameters()) bp.put(nullToEmpty(p.getIn()) + " " + nullToEmpty(p.getName()), p);
+        for (Map.Entry<String, ApiAssetModels.ParamContract> en : ap.entrySet()) {
+            ApiAssetModels.ParamContract np = bp.get(en.getKey());
+            ApiAssetModels.ParamContract op = en.getValue();
+            if (np == null) {
+                out.add(new ApiAssetModels.SemanticChange(op.isRequired() ? "breaking" : "non-breaking", repo, method, path,
+                        "param_removed", "删除参数 " + en.getKey(), nullToEmpty(op.getType()), ""));
+            } else {
+                if (!nullToEmpty(op.getType()).equals(nullToEmpty(np.getType()))) {
+                    out.add(new ApiAssetModels.SemanticChange("breaking", repo, method, path,
+                            "param_type_changed", "参数类型变更 " + en.getKey(),
+                            nullToEmpty(op.getType()), nullToEmpty(np.getType())));
+                }
+                if (!op.isRequired() && np.isRequired()) {
+                    out.add(new ApiAssetModels.SemanticChange("breaking", repo, method, path,
+                            "param_became_required", "参数变为必填 " + en.getKey(), "required=false", "required=true"));
+                }
+            }
+        }
+        for (Map.Entry<String, ApiAssetModels.ParamContract> en : bp.entrySet()) {
+            if (ap.containsKey(en.getKey())) continue;
+            ApiAssetModels.ParamContract np = en.getValue();
+            out.add(new ApiAssetModels.SemanticChange(np.isRequired() ? "breaking" : "non-breaking", repo, method, path,
+                    np.isRequired() ? "param_added_required" : "param_added",
+                    "新增" + (np.isRequired() ? "必填" : "") + "参数 " + en.getKey(), "", nullToEmpty(np.getType())));
+        }
+        if (a.isHasRequestBody() && !b.isHasRequestBody()) {
+            out.add(new ApiAssetModels.SemanticChange("breaking", repo, method, path,
+                    "request_body_removed", "请求体被移除", a.getRequestRootType(), ""));
+        } else if (!a.isHasRequestBody() && b.isHasRequestBody()) {
+            out.add(new ApiAssetModels.SemanticChange(b.isRequestBodyRequired() ? "breaking" : "non-breaking",
+                    repo, method, path, "request_body_added", "新增请求体", "", b.getRequestRootType()));
+        } else if (a.isHasRequestBody() && b.isHasRequestBody()) {
+            if (!a.isRequestBodyRequired() && b.isRequestBodyRequired()) {
+                out.add(new ApiAssetModels.SemanticChange("breaking", repo, method, path,
+                        "request_body_became_required", "请求体变为必填", "required=false", "required=true"));
+            }
+            if (!nullToEmpty(a.getRequestRootType()).equals(nullToEmpty(b.getRequestRootType()))) {
+                out.add(new ApiAssetModels.SemanticChange("breaking", repo, method, path,
+                        "request_type_changed", "请求体类型变更",
+                        a.getRequestRootType(), b.getRequestRootType()));
+            }
+            compareFields("request", repo, method, path, a.getRequestFields(), b.getRequestFields(), out);
+        }
+        Set<String> oldCodes = new LinkedHashSet<>(a.getResponseCodes());
+        Set<String> newCodes = new LinkedHashSet<>(b.getResponseCodes());
+        for (String code : oldCodes) {
+            if (!newCodes.contains(code)) {
+                out.add(new ApiAssetModels.SemanticChange("breaking", repo, method, path,
+                        "response_code_removed", "响应状态码被移除 " + code, code, ""));
+            }
+        }
+        for (String code : newCodes) {
+            if (!oldCodes.contains(code)) {
+                out.add(new ApiAssetModels.SemanticChange("non-breaking", repo, method, path,
+                        "response_code_added", "新增响应状态码 " + code, "", code));
+            }
+        }
+        if (!nullToEmpty(a.getResponseStatus()).isEmpty() && !nullToEmpty(b.getResponseStatus()).isEmpty()) {
+            if (!nullToEmpty(a.getResponseRootType()).equals(nullToEmpty(b.getResponseRootType()))) {
+                out.add(new ApiAssetModels.SemanticChange("breaking", repo, method, path,
+                        "response_type_changed", "响应类型变更",
+                        a.getResponseRootType(), b.getResponseRootType()));
+            }
+            compareFields("response", repo, method, path, a.getResponseFields(), b.getResponseFields(), out);
+        }
+    }
+
+    private void compareFields(String scope, String repo, String method, String path,
+                               List<ApiAssetModels.FieldContract> oldFields,
+                               List<ApiAssetModels.FieldContract> newFields,
+                               List<ApiAssetModels.SemanticChange> out) {
+        Map<String, ApiAssetModels.FieldContract> oldMap = new LinkedHashMap<>();
+        for (ApiAssetModels.FieldContract f : oldFields) oldMap.put(f.getPath(), f);
+        Map<String, ApiAssetModels.FieldContract> newMap = new LinkedHashMap<>();
+        for (ApiAssetModels.FieldContract f : newFields) newMap.put(f.getPath(), f);
+        String label = "request".equals(scope) ? "请求" : "响应";
+        for (Map.Entry<String, ApiAssetModels.FieldContract> en : oldMap.entrySet()) {
+            ApiAssetModels.FieldContract nf = newMap.get(en.getKey());
+            ApiAssetModels.FieldContract of = en.getValue();
+            if (nf == null) {
+                out.add(new ApiAssetModels.SemanticChange("breaking", repo, method, path,
+                        scope + "_field_removed", label + "字段删除 " + en.getKey(),
+                        nullToEmpty(of.getType()), ""));
+            } else {
+                if (!nullToEmpty(of.getType()).equals(nullToEmpty(nf.getType()))) {
+                    out.add(new ApiAssetModels.SemanticChange("breaking", repo, method, path,
+                            scope + "_field_type_changed", label + "字段类型变更 " + en.getKey(),
+                            nullToEmpty(of.getType()), nullToEmpty(nf.getType())));
+                }
+                if ("request".equals(scope) && !of.isRequired() && nf.isRequired()) {
+                    out.add(new ApiAssetModels.SemanticChange("breaking", repo, method, path,
+                            "request_field_became_required", label + "字段变为必填 " + en.getKey(),
+                            "required=false", "required=true"));
+                }
+            }
+        }
+        for (Map.Entry<String, ApiAssetModels.FieldContract> en : newMap.entrySet()) {
+            if (oldMap.containsKey(en.getKey())) continue;
+            ApiAssetModels.FieldContract nf = en.getValue();
+            boolean breaking = "request".equals(scope) && nf.isRequired();
+            out.add(new ApiAssetModels.SemanticChange(breaking ? "breaking" : "non-breaking", repo, method, path,
+                    scope + "_field_added" + (breaking ? "_required" : ""),
+                    label + "新增" + (breaking ? "必填" : "") + "字段 " + en.getKey(),
+                    "", nullToEmpty(nf.getType())));
+        }
+    }
+
+    private static boolean pathMatches(String template, String actual) {
+        if (template == null || actual == null) return false;
+        String t = template.trim();
+        String a = actual.trim();
+        if (t.equals(a)) return true;
+        if (t.endsWith("/") && a.equals(t.substring(0, t.length() - 1))) return true;
+        if (a.endsWith("/") && t.equals(a.substring(0, a.length() - 1))) return true;
+        StringBuilder regex = new StringBuilder("^");
+        int i = 0;
+        while (i < t.length()) {
+            char c = t.charAt(i);
+            if (c == '{') {
+                int end = t.indexOf('}', i);
+                if (end > i) {
+                    regex.append("[^/]+");
+                    i = end + 1;
+                    continue;
+                }
+            }
+            if ("\\.[]{}()*+-?^$|".indexOf(c) >= 0) regex.append('\\');
+            regex.append(c);
+            i++;
+        }
+        regex.append("/?$");
+        try {
+            return Pattern.compile(regex.toString()).matcher(a).matches();
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    public ApiAssetModels.ContractValidationResult validateContract(Map<String, Object> request) {
+        ApiAssetModels.ContractValidationResult res = new ApiAssetModels.ContractValidationResult();
+        Map<String, Object> req = request == null ? Collections.emptyMap() : request;
+        String repo = trim(str(req.get("repo")));
+        String method = trim(str(req.get("method"))).toUpperCase(Locale.ROOT);
+        String path = trim(str(req.get("path")));
+        if (method.isEmpty() || path.isEmpty()) {
+            res.setMessage("需要提供 method 与 path");
+            return res;
+        }
+        Snapshot snap = snapshot(false);
+        String matchedKey = null;
+        RawEndpoint raw = null;
+        for (Map.Entry<String, RawEndpoint> en : snap.rawEndpoints.entrySet()) {
+            RawEndpoint cand = en.getValue();
+            if (!repo.isEmpty() && !repo.equals(cand.repo)) continue;
+            if (!method.equalsIgnoreCase(cand.method)) continue;
+            if (!pathMatches(cand.path, path)) continue;
+            raw = cand;
+            matchedKey = en.getKey();
+            break;
+        }
+        res.setRepo(repo);
+        res.setMethod(method);
+        res.setPath(path);
+        res.setMatched(raw != null);
+        if (raw == null) {
+            res.setMessage("未找到匹配的接口契约：" + (repo.isEmpty() ? "" : repo + " ") + method + " " + path);
+            return res;
+        }
+        res.setRepo(raw.repo);
+        res.setPath(raw.path);
+        String status = trim(str(req.get("status")));
+        if (status.isEmpty()) status = pickSuccessStatus(raw.responseSchemas);
+        res.setStatus(status);
+        boolean hasBodySchema = false;
+        boolean requestOnly = req.get("requestBody") != null
+                && !req.containsKey("body") && !req.containsKey("responseBody");
+        if (!raw.responseSchemas.isEmpty() && !requestOnly) {
+            Map<String, Object> respSchema = raw.responseSchemas.get(status);
+            if (respSchema == null) {
+                res.getErrors().add("响应状态码 " + status + " 未定义契约；已定义：" + raw.responseSchemas.keySet());
+            } else {
+                hasBodySchema = true;
+                Object bodyObj = req.containsKey("body") ? req.get("body") : req.get("responseBody");
+                JsonNode node = toJsonNode(bodyObj);
+                if (node == null) {
+                    res.getErrors().add("缺少响应体 body");
+                } else {
+                    validateNode(node, respSchema, raw.components, "$", res.getErrors(), 0);
+                }
+            }
+        } else if (!requestOnly) {
+            res.setMessage("该接口未定义响应 schema，跳过响应校验");
+        }
+        if (req.containsKey("requestBody") && req.get("requestBody") != null) {
+            if (raw.requestSchema == null || raw.requestSchema.isEmpty()) {
+                res.getErrors().add("该接口未定义请求体 schema");
+            } else {
+                validateNode(toJsonNode(req.get("requestBody")), raw.requestSchema, raw.components,
+                        "$request", res.getErrors(), 0);
+            }
+        }
+        ApiAssetModels.EndpointContract contract = snap.contracts.get(matchedKey);
+        if (contract != null) {
+            res.setCheckedRequestFields(contract.getRequestFields().size());
+            res.setCheckedResponseFields(contract.getResponseFields().size());
+        }
+        res.setValid(res.getErrors().isEmpty());
+        if (res.getErrors().isEmpty()) {
+            res.setMessage(hasBodySchema ? "契约校验通过" : (res.getMessage().isEmpty() ? "契约校验通过" : res.getMessage()));
+        } else {
+            res.setMessage("发现 " + res.getErrors().size() + " 项契约不符");
+        }
+        return res;
+    }
+
+    private JsonNode toJsonNode(Object value) {
+        if (value == null) return null;
+        try {
+            if (value instanceof String) {
+                String s = ((String) value).trim();
+                if (s.isEmpty()) return null;
+                return objectMapper.readTree(s);
+            }
+            return objectMapper.valueToTree(value);
+        } catch (Exception e) {
+            return objectMapper.getNodeFactory().textNode(String.valueOf(value));
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private void validateNode(JsonNode node, Map<String, Object> schema, Map<String, Object> components,
+                              String path, List<String> errors, int depth) {
+        if (schema == null || schema.isEmpty() || depth > 12 || errors.size() >= 50) return;
+        if (node == null) node = objectMapper.getNodeFactory().nullNode();
+        Map<String, Object> effective = resolveRef(schema, components);
+        if (effective == schema && schema.get("$ref") != null) {
+            errors.add(path + ": 无法解析 $ref " + schema.get("$ref"));
+            return;
+        }
+        Object allOf = effective.get("allOf");
+        if (allOf instanceof List) {
+            for (Object sub : (List<?>) allOf) {
+                validateNode(node, mapOf(sub), components, path, errors, depth + 1);
+            }
+        }
+        if (node.isNull() && !Boolean.FALSE.equals(effective.get("nullable"))) return;
+        String type = "";
+        Object typeObj = effective.get("type");
+        if (typeObj instanceof List) {
+            List<Object> allowed = new ArrayList<>();
+            for (Object to : (List<?>) typeObj) {
+                String ts = str(to);
+                if ("null".equals(ts)) {
+                    if (node.isNull()) return;
+                } else {
+                    allowed.add(to);
+                    if (type.isEmpty()) type = ts;
+                }
+            }
+            if (!allowed.isEmpty() && !matchesAnyType(node, allowed)) {
+                errors.add(path + ": 期望类型 " + allowed + "，实际 " + nodeType(node));
+                return;
+            }
+        } else {
+            type = str(typeObj);
+            if (type.isEmpty() && effective.get("properties") instanceof Map) type = "object";
+            if (!type.isEmpty() && !matchesType(node, type)) {
+                errors.add(path + ": 期望类型 " + type + "，实际 " + nodeType(node));
+                return;
+            }
+        }
+        Object enumObj = effective.get("enum");
+        if (enumObj instanceof List && !((List<?>) enumObj).isEmpty()) {
+            boolean found = false;
+            for (Object ev : (List<?>) enumObj) {
+                if (node.asText().equals(str(ev))) {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) errors.add(path + ": 值不在枚举范围 " + enumObj);
+        }
+        if (effective.get("const") != null && !node.asText().equals(str(effective.get("const")))) {
+            errors.add(path + ": 值必须等于 " + effective.get("const"));
+        }
+        if (node.isObject()) {
+            List<String> required = stringList(effective.get("required"));
+            for (String req : required) {
+                if (!node.has(req)) errors.add(path + "." + req + ": 缺少必填字段");
+            }
+            Map<String, Object> props = mapOf(effective.get("properties"));
+            java.util.Iterator<Map.Entry<String, JsonNode>> it = node.fields();
+            while (it.hasNext()) {
+                Map.Entry<String, JsonNode> fe = it.next();
+                String name = fe.getKey();
+                Map<String, Object> ps = mapOf(props.get(name));
+                if (ps.isEmpty()) {
+                    if (Boolean.FALSE.equals(effective.get("additionalProperties"))) {
+                        errors.add(path + "." + name + ": 未在契约中定义的字段");
+                    }
+                    continue;
+                }
+                validateNode(fe.getValue(), ps, components, path + "." + name, errors, depth + 1);
+            }
+        } else if (node.isArray()) {
+            Map<String, Object> items = mapOf(effective.get("items"));
+            if (!items.isEmpty()) {
+                for (int i = 0; i < node.size(); i++) {
+                    validateNode(node.get(i), items, components, path + "[" + i + "]", errors, depth + 1);
+                }
+            }
+            Object minItems = effective.get("minItems");
+            if (minItems instanceof Number && node.size() < ((Number) minItems).intValue()) {
+                errors.add(path + ": 数组元素个数应不少于 " + minItems);
+            }
+            Object maxItems = effective.get("maxItems");
+            if (maxItems instanceof Number && node.size() > ((Number) maxItems).intValue()) {
+                errors.add(path + ": 数组元素个数应不超过 " + maxItems);
+            }
+        } else if (node.isTextual()) {
+            String text = node.asText();
+            Object minLength = effective.get("minLength");
+            if (minLength instanceof Number && text.length() < ((Number) minLength).intValue()) {
+                errors.add(path + ": 字符串长度应不少于 " + minLength);
+            }
+            Object maxLength = effective.get("maxLength");
+            if (maxLength instanceof Number && text.length() > ((Number) maxLength).intValue()) {
+                errors.add(path + ": 字符串长度应不超过 " + maxLength);
+            }
+            Object pattern = effective.get("pattern");
+            if (pattern instanceof String) {
+                try {
+                    if (!Pattern.compile((String) pattern).matcher(text).find()) {
+                        errors.add(path + ": 不匹配正则 " + pattern);
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        } else if (node.isNumber()) {
+            Object min = effective.get("minimum");
+            if (min instanceof Number && node.asDouble() < ((Number) min).doubleValue()) {
+                errors.add(path + ": 数值应不小于 " + min);
+            }
+            Object max = effective.get("maximum");
+            if (max instanceof Number && node.asDouble() > ((Number) max).doubleValue()) {
+                errors.add(path + ": 数值应不超过 " + max);
+            }
+        }
+    }
+
+    private static boolean matchesAnyType(JsonNode node, List<Object> types) {
+        for (Object t : types) {
+            if (matchesType(node, str(t))) return true;
+        }
+        return false;
+    }
+
+    private static boolean matchesType(JsonNode node, String type) {
+        if (type == null || type.isEmpty()) return true;
+        switch (type) {
+            case "object": return node.isObject();
+            case "array": return node.isArray();
+            case "string": return node.isTextual();
+            case "integer": return node.isIntegralNumber();
+            case "number": return node.isNumber();
+            case "boolean": return node.isBoolean();
+            case "null": return node.isNull();
+            default: return true;
+        }
+    }
+
+    private static String nodeType(JsonNode node) {
+        if (node == null) return "null";
+        if (node.isObject()) return "object";
+        if (node.isArray()) return "array";
+        if (node.isTextual()) return "string";
+        if (node.isIntegralNumber()) return "integer";
+        if (node.isNumber()) return "number";
+        if (node.isBoolean()) return "boolean";
+        if (node.isNull()) return "null";
+        return node.getNodeType().name().toLowerCase(Locale.ROOT);
+    }
+
+    public ApiAssetModels.MockResult mock(String repo, String method, String actualPath, Integer statusOverride) {
+        ApiAssetModels.MockResult res = new ApiAssetModels.MockResult();
+        String m = trim(method).toUpperCase(Locale.ROOT);
+        String p = normalizePath(actualPath);
+        res.setRepo(trim(repo));
+        res.setMethod(m);
+        res.setPath(p);
+        if (m.isEmpty() || trim(repo).isEmpty()) {
+            res.setStatus(404);
+            res.setMessage("Mock 路径需要包含仓库名与接口路径");
+            res.setBody(mockError(res.getMessage()));
+            return res;
+        }
+        Snapshot snap = snapshot(false);
+        RawEndpoint matched = null;
+        String matchedKey = null;
+        for (Map.Entry<String, RawEndpoint> en : snap.rawEndpoints.entrySet()) {
+            RawEndpoint cand = en.getValue();
+            if (!trim(repo).equals(cand.repo)) continue;
+            if (!m.equalsIgnoreCase(cand.method)) continue;
+            if (!pathMatches(cand.path, p)) continue;
+            matched = cand;
+            matchedKey = en.getKey();
+            break;
+        }
+        if (matched == null) {
+            res.setStatus(404);
+            res.setMessage("未找到可 Mock 的接口：" + trim(repo) + " " + m + " " + p);
+            res.setBody(mockError(res.getMessage()));
+            return res;
+        }
+        res.setMatched(true);
+        res.setMatchedPath(matched.path);
+        res.setRepo(matched.repo);
+        res.setPath(matched.path);
+        String code = "";
+        if (statusOverride != null) {
+            code = String.valueOf(statusOverride);
+            if (!matched.responseSchemas.isEmpty() && !matched.responseSchemas.containsKey(code)) {
+                res.setStatus(404);
+                res.setMessage("该接口未定义响应状态码 " + code + "；已定义：" + matched.responseSchemas.keySet());
+                res.setBody(mockError(res.getMessage()));
+                return res;
+            }
+        } else {
+            code = pickSuccessStatus(matched.responseSchemas);
+        }
+        int status = 200;
+        try {
+            if (!code.isEmpty()) status = Integer.parseInt(code);
+        } catch (Exception ignored) {
+        }
+        res.setStatus(status);
+        Map<String, Object> schema = matched.responseSchemas.get(code);
+        if (schema == null || schema.isEmpty()) {
+            res.setBody(new LinkedHashMap<String, Object>());
+            res.setMessage("该接口未定义响应 schema，返回空对象");
+            return res;
+        }
+        Object sample = sampleFromSchema(schema, matched.components, 0, new HashSet<>());
+        res.setBody(sample == null ? new LinkedHashMap<String, Object>() : sample);
+        res.setMessage("已按契约生成 Mock 响应");
+        return res;
+    }
+
+    private static Map<String, Object> mockError(String message) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("error", message);
+        return body;
+    }
+
+    private Object sampleFromSchema(Map<String, Object> schema, Map<String, Object> components,
+                                    int depth, Set<String> stack) {
+        if (schema == null || schema.isEmpty() || depth > 8) return new LinkedHashMap<String, Object>();
+        Object refObj = schema.get("$ref");
+        if (refObj != null) {
+            String name = str(refObj);
+            name = name.substring(name.lastIndexOf('/') + 1);
+            if (!stack.add(name)) return new LinkedHashMap<String, Object>();
+            try {
+                return sampleFromSchema(resolveRef(schema, components), components, depth + 1, stack);
+            } finally {
+                stack.remove(name);
+            }
+        }
+        if (schema.containsKey("example")) return schema.get("example");
+        if (schema.containsKey("default")) return schema.get("default");
+        Object enumVal = schema.get("enum");
+        if (enumVal instanceof List && !((List<?>) enumVal).isEmpty()) return ((List<?>) enumVal).get(0);
+        Object allOf = schema.get("allOf");
+        if (allOf instanceof List) {
+            Map<String, Object> merged = new LinkedHashMap<>();
+            for (Object sub : (List<?>) allOf) {
+                Object s = sampleFromSchema(mapOf(sub), components, depth + 1, stack);
+                if (s instanceof Map) merged.putAll((Map<String, Object>) s);
+            }
+            Object own = sampleObjectOrType(schema, components, depth, stack);
+            if (own instanceof Map) merged.putAll((Map<String, Object>) own);
+            return merged.isEmpty() ? own : merged;
+        }
+        for (String key : new String[]{"oneOf", "anyOf"}) {
+            Object alts = schema.get(key);
+            if (alts instanceof List && !((List<?>) alts).isEmpty()) {
+                return sampleFromSchema(mapOf(((List<?>) alts).get(0)), components, depth + 1, stack);
+            }
+        }
+        return sampleObjectOrType(schema, components, depth, stack);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Object sampleObjectOrType(Map<String, Object> schema, Map<String, Object> components,
+                                      int depth, Set<String> stack) {
+        String type = "";
+        Object typeObj = schema.get("type");
+        if (typeObj instanceof List) {
+            for (Object to : (List<?>) typeObj) {
+                String ts = str(to);
+                if (!ts.isEmpty() && !"null".equals(ts)) {
+                    type = ts;
+                    break;
+                }
+            }
+        } else {
+            type = str(typeObj);
+        }
+        if (type.isEmpty()) {
+            if (schema.get("properties") instanceof Map) type = "object";
+            else if (schema.get("items") instanceof Map) type = "array";
+            else return new LinkedHashMap<String, Object>();
+        }
+        switch (type) {
+            case "object": {
+                Map<String, Object> out = new LinkedHashMap<>();
+                Map<String, Object> props = mapOf(schema.get("properties"));
+                for (Map.Entry<String, Object> pe : props.entrySet()) {
+                    out.put(pe.getKey(), sampleFromSchema(mapOf(pe.getValue()), components, depth + 1, stack));
+                }
+                if (props.isEmpty() && schema.get("additionalProperties") instanceof Map) {
+                    Map<String, Object> ap = mapOf(schema.get("additionalProperties"));
+                    if (!ap.isEmpty()) out.put("key", sampleFromSchema(ap, components, depth + 1, stack));
+                }
+                return out;
+            }
+            case "array": {
+                List<Object> out = new ArrayList<>();
+                Map<String, Object> items = mapOf(schema.get("items"));
+                if (!items.isEmpty()) out.add(sampleFromSchema(items, components, depth + 1, stack));
+                return out;
+            }
+            case "integer":
+                return 0;
+            case "number":
+                return 0.0;
+            case "boolean":
+                return true;
+            case "null":
+                return null;
+            default: {
+                String format = str(schema.get("format"));
+                if ("date".equals(format)) return "2026-01-01";
+                if ("date-time".equals(format)) return "2026-01-01T00:00:00Z";
+                if ("uuid".equals(format)) return "00000000-0000-0000-0000-000000000000";
+                if ("email".equals(format)) return "user@example.com";
+                if ("uri".equals(format) || "url".equals(format)) return "https://example.com";
+                if ("binary".equals(format) || "byte".equals(format)) return "";
+                return "string";
+            }
+        }
+    }
+
+    public ApiAssetModels.SecurityReport securityReport(String repoFilter) {
+        String repo = trim(repoFilter);
+        ApiAssetModels.SecurityReport report = new ApiAssetModels.SecurityReport();
+        report.setGeneratedAt(Instant.now().toString());
+        report.setRepo(repo);
+        report.setScope(repo.isEmpty() ? "all" : "repo");
+        Snapshot snap = snapshot(false);
+        List<ApiAssetModels.EndpointAsset> endpoints = new ArrayList<>();
+        for (ApiAssetModels.EndpointAsset e : snap.endpoints) {
+            if (repo.isEmpty() || repo.equals(e.getRepo())) endpoints.add(e);
+        }
+        report.setTotalEndpoints(endpoints.size());
+
+        Set<String> scopedRepos = new LinkedHashSet<>();
+        for (ApiAssetModels.EndpointAsset e : endpoints) if (e.getRepo() != null) scopedRepos.add(e.getRepo());
+        if (!repo.isEmpty()) scopedRepos.add(repo);
+        if (scopedRepos.isEmpty() && snap.overview.getRepos() != null) {
+            for (ApiAssetModels.RepoAsset r : snap.overview.getRepos()) if (r.getName() != null) scopedRepos.add(r.getName());
+        }
+
+        List<String> noSchemeRepos = new ArrayList<>();
+        for (String r : scopedRepos) {
+            Map<String, Object> schemes = snap.securitySchemesByRepo.get(r);
+            if (schemes == null || schemes.isEmpty()) noSchemeRepos.add(r);
+        }
+        addSecurityCheck(report, "security-schemes", "认证授权", "OpenAPI 声明安全方案", "high",
+                noSchemeRepos.isEmpty() ? "pass" : "fail",
+                noSchemeRepos.isEmpty() ? "纳入范围的仓库均声明了 securitySchemes"
+                        : "以下仓库的 OpenAPI 未声明 components.securitySchemes，无法从文档判断认证方式",
+                "在各仓 OpenAPI 的 components.securitySchemes 中声明认证方案，并在接口上标注 security",
+                noSchemeRepos.size(), noSchemeRepos);
+
+        List<String> unsecured = new ArrayList<>();
+        Pattern sensitivePath = Pattern.compile("(?i).*(actuator|/admin|/internal|/debug|/env|/swagger|/v2/api-docs|/v3/api-docs|/openapi|/druid|/jolokia|/heapdump|/console|/manage).*");
+        List<String> riskyPaths = new ArrayList<>();
+        List<String> sensitiveResponse = new ArrayList<>();
+        List<String> sensitiveRequest = new ArrayList<>();
+        List<String> unvalidated = new ArrayList<>();
+        List<String> weakIdempotent = new ArrayList<>();
+        Pattern sensitiveField = Pattern.compile("(?i).*(password|passwd|pwd|secret|token|apikey|api_key|accesskey|privatekey|credential|idcard|id_card|bankcard|bank_card).*");
+        for (ApiAssetModels.EndpointAsset e : endpoints) {
+            String key = endpointKeyFor(e);
+            RawEndpoint raw = snap.rawEndpoints.get(key);
+            String epLabel = nullToEmpty(e.getRepo()) + " " + nullToEmpty(e.getMethod()) + " " + nullToEmpty(e.getPath());
+            boolean secured = raw != null && raw.secured;
+            if (!secured && unsecured.size() < 20) unsecured.add(epLabel);
+            if (!secured) {
+                // keep counting below via separate counter
+            }
+            if (e.getPath() != null && sensitivePath.matcher(e.getPath()).matches() && riskyPaths.size() < 20) {
+                riskyPaths.add(epLabel + (secured ? "" : " (未声明鉴权)"));
+            }
+            if (raw != null) {
+                for (ApiAssetModels.FieldContract f : flattenSchema(firstResponseSchema(raw), raw.components)) {
+                    if (sensitiveField.matcher(f.getPath()).matches() && sensitiveResponse.size() < 20) {
+                        sensitiveResponse.add(epLabel + " -> " + f.getPath() + " : " + f.getType());
+                    }
+                }
+                for (ApiAssetModels.FieldContract f : flattenSchema(raw.requestSchema, raw.components)) {
+                    if (sensitiveField.matcher(f.getPath()).matches() && sensitiveRequest.size() < 20) {
+                        sensitiveRequest.add(epLabel + " -> " + f.getPath() + " : " + f.getType());
+                    }
+                }
+            }
+            if ((e.getParameterCount() > 0 || e.isHasRequestBody()) && raw != null && !raw.hasInputConstraints && unvalidated.size() < 20) {
+                unvalidated.add(epLabel);
+            }
+            String m = nullToEmpty(e.getMethod()).toUpperCase(Locale.ROOT);
+            if (("PUT".equals(m) || "DELETE".equals(m)) && !Boolean.TRUE.equals(e.getIdempotent()) && weakIdempotent.size() < 20) {
+                weakIdempotent.add(epLabel + (e.getIdempotent() == null ? " (未标注)" : " (标注为非幂等)"));
+            }
+        }
+        int unsecuredCount = 0;
+        for (ApiAssetModels.EndpointAsset e : endpoints) {
+            RawEndpoint raw = snap.rawEndpoints.get(endpointKeyFor(e));
+            if (raw == null || !raw.secured) unsecuredCount++;
+        }
+        addSecurityCheck(report, "endpoint-auth", "认证授权", "接口声明访问控制", "high",
+                unsecuredCount == 0 ? "pass" : "fail",
+                unsecuredCount == 0 ? "所有接口均声明了 security 要求"
+                        : unsecuredCount + " 个接口未声明 security（OpenAPI 未表达访问控制）",
+                "为受保护接口补充 security 声明；内部接口也应明确鉴权策略或放在内部网关后",
+                unsecuredCount, unsecured);
+
+        int riskyCount = 0;
+        for (ApiAssetModels.EndpointAsset e : endpoints) {
+            if (e.getPath() != null && sensitivePath.matcher(e.getPath()).matches()) riskyCount++;
+        }
+        addSecurityCheck(report, "sensitive-routes", "暴露面", "管理与调试路由暴露", "high",
+                riskyCount == 0 ? "pass" : "fail",
+                riskyCount == 0 ? "未发现 actuator/admin/internal/debug 等敏感路由"
+                        : "发现 " + riskyCount + " 个管理/调试/文档类敏感路由",
+                "生产环境关闭或网关拦截 actuator/swagger/admin 等路由；确需保留时加强认证与限流",
+                riskyCount, riskyPaths);
+
+        addSecurityCheck(report, "sensitive-response-fields", "敏感信息", "响应中的敏感字段", "high",
+                sensitiveResponse.isEmpty() ? "pass" : "fail",
+                sensitiveResponse.isEmpty() ? "响应 schema 中未发现 password/token/secret 等敏感字段"
+                        : "响应 schema 中发现 password/token/secret 等敏感字段",
+                "响应 DTO 中移除口令/密钥/token 等字段，或统一脱敏（只返回掩码）",
+                sensitiveResponse.size(), sensitiveResponse);
+
+        addSecurityCheck(report, "sensitive-request-fields", "敏感信息", "请求中的敏感字段", "medium",
+                sensitiveRequest.isEmpty() ? "pass" : "warn",
+                sensitiveRequest.isEmpty() ? "请求 schema 中未发现敏感字段"
+                        : "请求 schema 中包含 password/token/secret 等敏感字段",
+                "确保敏感入参走 HTTPS、日志脱敏，并使用安全的存储/校验方式",
+                sensitiveRequest.size(), sensitiveRequest);
+
+        int unvalidatedCount = 0;
+        for (ApiAssetModels.EndpointAsset e : endpoints) {
+            RawEndpoint raw = snap.rawEndpoints.get(endpointKeyFor(e));
+            if ((e.getParameterCount() > 0 || e.isHasRequestBody()) && raw != null && !raw.hasInputConstraints) {
+                unvalidatedCount++;
+            }
+        }
+        addSecurityCheck(report, "input-validation", "输入校验", "入参校验约束覆盖", "medium",
+                unvalidatedCount == 0 ? "pass" : "warn",
+                unvalidatedCount == 0 ? "所有带参数的接口都声明了校验约束"
+                        : unvalidatedCount + " 个带参数/请求体的接口缺少 required/pattern/min/max 等约束",
+                "为入参补充 jakarta 校验注解或 schema 约束（@NotNull/@Size/@Pattern/@Min/@Max/枚举）",
+                unvalidatedCount, unvalidated);
+
+        int weakIdemCount = 0;
+        for (ApiAssetModels.EndpointAsset e : endpoints) {
+            String m = nullToEmpty(e.getMethod()).toUpperCase(Locale.ROOT);
+            if (("PUT".equals(m) || "DELETE".equals(m)) && !Boolean.TRUE.equals(e.getIdempotent())) weakIdemCount++;
+        }
+        addSecurityCheck(report, "idempotency", "幂等性", "PUT/DELETE 幂等语义标注", "medium",
+                weakIdemCount == 0 ? "pass" : "warn",
+                weakIdemCount == 0 ? "PUT/DELETE 接口均标注为幂等"
+                        : weakIdemCount + " 个 PUT/DELETE 接口未标注幂等或标注为非幂等",
+                "用 @BizMethod/@BizApi 明确幂等语义，并对重复提交做幂等键/去重保护",
+                weakIdemCount, weakIdempotent);
+
+        addSecurityCheck(report, "transport-https", "传输安全", "HTTPS 与证书", "high", "manual",
+                "OpenAPI 无法判断实际部署是否启用 HTTPS", "生产入口强制 HTTPS，关闭明文 HTTP 或做 301 跳转", 0,
+                Collections.emptyList());
+        addSecurityCheck(report, "cors", "浏览器安全", "CORS 白名单", "medium", "manual",
+                "OpenAPI 无法判断 CORS 配置", "只允许可信 Origin；避免 Access-Control-Allow-Origin: * 搭配凭据", 0,
+                Collections.emptyList());
+        addSecurityCheck(report, "rate-limit", "可用性", "限流与防刷", "medium", "manual",
+                "OpenAPI 无法判断限流策略", "登录/查询/写接口按用户或 IP 限流，并配置熔断与超时", 0,
+                Collections.emptyList());
+        addSecurityCheck(report, "error-masking", "敏感信息", "错误响应脱敏", "medium", "manual",
+                "OpenAPI 无法判断异常栈与内部错误是否外泄", "统一错误响应格式，屏蔽堆栈、SQL、内部主机名与路径", 0,
+                Collections.emptyList());
+        addSecurityCheck(report, "audit-log", "审计", "安全审计日志", "medium", "manual",
+                "OpenAPI 无法判断是否记录操作日志", "对登录、授权变更、敏感数据访问记录审计日志并脱敏", 0,
+                Collections.emptyList());
+        report.getNotes().add("本报告基于各仓 OpenAPI 契约的静态推断，不代替渗透测试与运行时安全检查。");
+        return report;
+    }
+
+    private static Map<String, Object> firstResponseSchema(RawEndpoint raw) {
+        String status = pickSuccessStatus(raw.responseSchemas);
+        if (!status.isEmpty()) return raw.responseSchemas.get(status);
+        for (Map<String, Object> s : raw.responseSchemas.values()) {
+            if (s != null && !s.isEmpty()) return s;
+        }
+        return Collections.emptyMap();
+    }
+
+    private static void addSecurityCheck(ApiAssetModels.SecurityReport report, String id, String category,
+                                         String title, String severity, String status, String description,
+                                         String remediation, int count, List<String> evidence) {
+        ApiAssetModels.SecurityCheckItem item = new ApiAssetModels.SecurityCheckItem();
+        item.setId(id);
+        item.setCategory(category);
+        item.setTitle(title);
+        item.setSeverity(severity);
+        item.setStatus(status);
+        item.setDescription(description);
+        item.setRemediation(remediation);
+        item.setCount(count);
+        item.setEvidence(evidence == null ? new ArrayList<>() : new ArrayList<>(evidence));
+        report.getChecks().add(item);
+        switch (status) {
+            case "pass": report.setPassCount(report.getPassCount() + 1); break;
+            case "fail": report.setFailCount(report.getFailCount() + 1); break;
+            case "warn": report.setWarnCount(report.getWarnCount() + 1); break;
+            default: report.setManualCount(report.getManualCount() + 1); break;
+        }
+    }
+
+    private static boolean opHasConstraints(Map<String, Object> op, Map<String, Object> components) {
+        for (Object po : listOf(op.get("parameters"))) {
+            Map<String, Object> p = mapOf(po);
+            if (bool(p.get("required"))) return true;
+            Map<String, Object> ps = mapOf(p.get("schema"));
+            if (!ps.isEmpty()) {
+                if (schemaHasConstraints(ps, components, 0)) return true;
+            } else if (schemaHasConstraints(p, components, 0)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean schemaHasConstraints(Map<String, Object> schema, Map<String, Object> components, int depth) {
+        if (schema == null || schema.isEmpty() || depth > 6) return false;
+        if (schema.get("$ref") != null) {
+            return schemaHasConstraints(resolveRef(schema, components), components, depth + 1);
+        }
+        for (String k : new String[]{"pattern", "minimum", "maximum", "minLength", "maxLength",
+                "minItems", "maxItems", "enum", "format", "const"}) {
+            if (schema.get(k) != null) return true;
+        }
+        if (schema.get("required") instanceof List && !((List<?>) schema.get("required")).isEmpty()) return true;
+        if (schema.get("allOf") instanceof List) {
+            for (Object sub : (List<?>) schema.get("allOf")) {
+                if (schemaHasConstraints(mapOf(sub), components, depth + 1)) return true;
+            }
+        }
+        Map<String, Object> props = mapOf(schema.get("properties"));
+        for (Object pv : props.values()) {
+            if (schemaHasConstraints(mapOf(pv), components, depth + 1)) return true;
+        }
+        Map<String, Object> items = mapOf(schema.get("items"));
+        if (!items.isEmpty() && schemaHasConstraints(items, components, depth + 1)) return true;
+        return false;
+    }
+
 
     private ApiAssetModels.HistoryEntry findHistory(List<ApiAssetModels.HistoryEntry> entries, String id) {
         for (ApiAssetModels.HistoryEntry e : entries) {
@@ -1156,6 +2283,7 @@ public class ApiAssetService {
                 stored.setOverview(snapshot.overview);
                 stored.setEndpoints(snapshot.endpoints);
                 stored.setModels(snapshot.models);
+                stored.setContracts(snapshot.contracts);
                 stored.setSignature(signature);
                 writeAtomic(dir.resolve("snapshot-" + id + ".json"), stored);
 
@@ -1297,6 +2425,7 @@ public class ApiAssetService {
         private ApiAssetModels.Overview overview;
         private List<ApiAssetModels.EndpointAsset> endpoints = new ArrayList<>();
         private List<ApiAssetModels.ModelAsset> models = new ArrayList<>();
+        private Map<String, ApiAssetModels.EndpointContract> contracts = new LinkedHashMap<>();
 
         public String getId() { return id; }
         public void setId(String id) { this.id = id; }
@@ -1311,6 +2440,10 @@ public class ApiAssetService {
         public List<ApiAssetModels.ModelAsset> getModels() { return models; }
         public void setModels(List<ApiAssetModels.ModelAsset> models) {
             this.models = models == null ? new ArrayList<>() : models;
+        }
+        public Map<String, ApiAssetModels.EndpointContract> getContracts() { return contracts; }
+        public void setContracts(Map<String, ApiAssetModels.EndpointContract> contracts) {
+            this.contracts = contracts == null ? new LinkedHashMap<>() : contracts;
         }
     }
 
@@ -1423,23 +2556,48 @@ public class ApiAssetService {
         final ApiAssetModels.RepoAsset repo;
         final List<ApiAssetModels.EndpointAsset> endpoints = new ArrayList<>();
         final List<ApiAssetModels.ModelAsset> models = new ArrayList<>();
+        final Map<String, RawEndpoint> rawEndpoints = new LinkedHashMap<>();
+        final Map<String, ApiAssetModels.EndpointContract> contracts = new LinkedHashMap<>();
+        Map<String, Object> securitySchemes = new LinkedHashMap<>();
 
         ParsedRepo(ApiAssetModels.RepoAsset repo) {
             this.repo = repo;
         }
     }
 
+    private static final class RawEndpoint {
+        String repo;
+        String method;
+        String path;
+        Map<String, Object> requestSchema = new LinkedHashMap<>();
+        Map<String, Object> requestBodySchema = new LinkedHashMap<>();
+        boolean requestBodyRequired;
+        Map<String, Map<String, Object>> responseSchemas = new LinkedHashMap<>();
+        Map<String, Object> components = new LinkedHashMap<>();
+        boolean secured;
+        boolean hasInputConstraints;
+    }
+
     private static final class Snapshot {
         final ApiAssetModels.Overview overview;
         final List<ApiAssetModels.EndpointAsset> endpoints;
         final List<ApiAssetModels.ModelAsset> models;
+        final Map<String, RawEndpoint> rawEndpoints;
+        final Map<String, ApiAssetModels.EndpointContract> contracts;
+        final Map<String, Map<String, Object>> securitySchemesByRepo;
 
         Snapshot(ApiAssetModels.Overview overview,
                  List<ApiAssetModels.EndpointAsset> endpoints,
-                 List<ApiAssetModels.ModelAsset> models) {
+                 List<ApiAssetModels.ModelAsset> models,
+                 Map<String, RawEndpoint> rawEndpoints,
+                 Map<String, ApiAssetModels.EndpointContract> contracts,
+                 Map<String, Map<String, Object>> securitySchemesByRepo) {
             this.overview = overview;
             this.endpoints = endpoints;
             this.models = models;
+            this.rawEndpoints = rawEndpoints == null ? new LinkedHashMap<>() : rawEndpoints;
+            this.contracts = contracts == null ? new LinkedHashMap<>() : contracts;
+            this.securitySchemesByRepo = securitySchemesByRepo == null ? new LinkedHashMap<>() : securitySchemesByRepo;
         }
     }
 
