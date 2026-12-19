@@ -12,6 +12,8 @@ import com.zifang.z.meta.core.collector.BizCauseDTO;
 import com.zifang.z.meta.core.collector.BizMethodDTO;
 import com.zifang.z.meta.core.collector.BizModelCollector;
 import com.zifang.z.meta.core.openapi.OpenApiDocumentGenerator;
+import com.zifang.z.meta.core.openapi.SchemaBuilder;
+import org.springframework.core.ResolvableType;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -20,6 +22,10 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
+import java.lang.annotation.ElementType;
 import java.util.List;
 import java.util.Map;
 
@@ -198,5 +204,73 @@ class BizMetadataCollectionTest {
 
         List<BizMethodDTO> methods = (List<BizMethodDTO>) doc.get("x-methods");
         assertTrue(methods.stream().anyMatch(m -> "OrderService#create".equals(m.getCode())));
+    }
+
+    public static class PageResult<T> {
+        private int total;
+        private T data;
+    }
+
+    public static class UserDto {
+        @BizField(name = "用户名", type = BizField.FieldType.STRING, description = "登录名", required = true)
+        private String username;
+        private int age;
+    }
+
+    @Test
+    @DisplayName("泛型返回类型解析为真实 schema，字段元数据与 required 进入 schema")
+    void genericSchemaUsesResolvableType() {
+        Map<String, Object> schema = SchemaBuilder.schemaFor(
+                ResolvableType.forClassWithGenerics(PageResult.class, UserDto.class));
+        Map<String, Object> props = (Map<String, Object>) schema.get("properties");
+        assertTrue(props.containsKey("total"));
+        Map<String, Object> data = (Map<String, Object>) props.get("data");
+        assertEquals("object", data.get("type"));
+        Map<String, Object> dataProps = (Map<String, Object>) data.get("properties");
+        Map<String, Object> username = (Map<String, Object>) dataProps.get("username");
+        assertEquals("登录名", username.get("description"));
+        assertEquals(List.of("username"), data.get("required"));
+        Map<String, Object> age = (Map<String, Object>) dataProps.get("age");
+        assertEquals("integer", age.get("type"));
+    }
+
+    @Test
+    @DisplayName("BizModel 类型在响应 schema 中以 $ref 引用 components.schemas")
+    void bizModelSchemaUsesRef() {
+        Map<String, Object> schema = SchemaBuilder.schemaFor(
+                ResolvableType.forClassWithGenerics(PageResult.class, OrderModel.class));
+        Map<String, Object> props = (Map<String, Object>) schema.get("properties");
+        Map<String, Object> data = (Map<String, Object>) props.get("data");
+        assertEquals("#/components/schemas/OrderModel", data.get("$ref"));
+    }
+
+    @Retention(RetentionPolicy.RUNTIME)
+    @Target(ElementType.FIELD)
+    public @interface Pattern {
+        String regexp();
+    }
+
+    @Retention(RetentionPolicy.RUNTIME)
+    @Target(ElementType.FIELD)
+    public @interface Size {
+        int min() default 0;
+        int max() default Integer.MAX_VALUE;
+    }
+
+    public static class ConstraintDto {
+        @Pattern(regexp = "^[a-z]+$")
+        @Size(min = 2, max = 8)
+        private String code;
+    }
+
+    @Test
+    @DisplayName("校验约束注解投影为 OpenAPI schema 约束")
+    void validationConstraintsProjectToSchema() {
+        Map<String, Object> schema = SchemaBuilder.schemaFor(ResolvableType.forClass(ConstraintDto.class));
+        Map<String, Object> props = (Map<String, Object>) schema.get("properties");
+        Map<String, Object> code = (Map<String, Object>) props.get("code");
+        assertEquals("^[a-z]+$", code.get("pattern"));
+        assertEquals(2, code.get("minLength"));
+        assertEquals(8, code.get("maxLength"));
     }
 }

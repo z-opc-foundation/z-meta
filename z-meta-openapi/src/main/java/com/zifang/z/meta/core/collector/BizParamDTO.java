@@ -1,5 +1,8 @@
 package com.zifang.z.meta.core.collector;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 /**
  * 业务参数元数据。
  *
@@ -37,6 +40,9 @@ public class BizParamDTO {
 
     /** Java 原始类型全名。 */
     private String javaType;
+
+    /** 参数 schema（由 Java 类型与校验约束解析生成）。 */
+    private Map<String, Object> schema = new LinkedHashMap<>();
 
     public String getName() {
         return name;
@@ -108,6 +114,14 @@ public class BizParamDTO {
 
     public void setJavaType(String javaType) {
         this.javaType = javaType;
+    }
+
+    public Map<String, Object> getSchema() {
+        return schema;
+    }
+
+    public void setSchema(Map<String, Object> schema) {
+        this.schema = schema == null ? new LinkedHashMap<>() : schema;
     }
 
     public String getPosition() {

@@ -1,7 +1,9 @@
 package com.zifang.z.meta.core.collector;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 接口端点契约元数据。
@@ -46,6 +48,9 @@ public class BizApiDTO {
 
     /** Java 返回类型全名。 */
     private String returnType;
+
+    /** 响应 schema（由返回类型解析生成）。 */
+    private Map<String, Object> responseSchema = new LinkedHashMap<>();
 
     /** 入参。 */
     private List<BizParamDTO> params = new ArrayList<>();
@@ -144,6 +149,14 @@ public class BizApiDTO {
 
     public void setReturnType(String returnType) {
         this.returnType = returnType;
+    }
+
+    public Map<String, Object> getResponseSchema() {
+        return responseSchema;
+    }
+
+    public void setResponseSchema(Map<String, Object> responseSchema) {
+        this.responseSchema = responseSchema == null ? new LinkedHashMap<>() : responseSchema;
     }
 
     public List<BizParamDTO> getParams() {

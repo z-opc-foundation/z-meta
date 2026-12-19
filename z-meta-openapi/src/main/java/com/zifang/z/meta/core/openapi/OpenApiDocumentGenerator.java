@@ -126,9 +126,14 @@ public class OpenApiDocumentGenerator {
             ok.put("description", "成功");
             Map<String, Object> content = new LinkedHashMap<>();
             Map<String, Object> media = new LinkedHashMap<>();
-            Map<String, Object> respSchema = new LinkedHashMap<>();
-            respSchema.put("type", "object");
-            respSchema.put("additionalProperties", true);
+            Map<String, Object> respSchema;
+            if (endpoint.getResponseSchema() != null && !endpoint.getResponseSchema().isEmpty()) {
+                respSchema = new LinkedHashMap<>(endpoint.getResponseSchema());
+            } else {
+                respSchema = new LinkedHashMap<>();
+                respSchema.put("type", "object");
+                respSchema.put("additionalProperties", true);
+            }
             media.put("schema", respSchema);
             content.put(contentType, media);
             ok.put("content", content);
@@ -245,7 +250,13 @@ public class OpenApiDocumentGenerator {
     }
 
     private Map<String, Object> paramSchema(BizParamDTO param) {
-        Map<String, Object> schema = new LinkedHashMap<>();
+        Map<String, Object> schema;
+        if (param.getSchema() != null && !param.getSchema().isEmpty()) {
+            schema = new LinkedHashMap<>(param.getSchema());
+            schema.putIfAbsent("x-businessType", param.getType());
+            return schema;
+        }
+        schema = new LinkedHashMap<>();
         String jt = param.getJavaType() == null ? "" : param.getJavaType();
         if (jt.contains("MultipartFile") || jt.contains("Part")) {
             schema.put("type", "string");

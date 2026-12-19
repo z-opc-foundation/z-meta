@@ -4,7 +4,18 @@ import com.zifang.z.meta.api.annotation.BizApi;
 import com.zifang.z.meta.api.annotation.BizCause;
 import com.zifang.z.meta.api.annotation.BizMethod;
 import com.zifang.z.meta.api.annotation.BizParam;
+import com.zifang.z.meta.core.openapi.SchemaBuilder;
 import org.springframework.beans.factory.config.BeanDefinition;
+import org.springframework.context.ApplicationContext;
+import org.springframework.context.ApplicationContextAware;
+import org.springframework.beans.factory.SmartInitializingSingleton;
+import org.springframework.core.MethodParameter;
+import org.springframework.core.ResolvableType;
+import org.springframework.core.annotation.AnnotatedElementUtils;
+import org.springframework.web.method.HandlerMethod;
+import org.springframework.web.servlet.mvc.method.RequestMappingInfo;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
+import org.springframework.http.MediaType;
 import org.springframework.context.annotation.ClassPathScanningCandidateComponentProvider;
 import org.springframework.core.type.filter.AnnotationTypeFilter;
 import org.springframework.stereotype.Controller;
@@ -33,6 +44,9 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Collection;
+import java.util.LinkedHashSet;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -45,12 +59,39 @@ import java.util.concurrent.ConcurrentHashMap;
  * @author zifang
  * @since 1.1.0
  */
-public class ApiContractCollector {
+public class ApiContractCollector implements ApplicationContextAware, SmartInitializingSingleton {
+
+    private ApplicationContext applicationContext;
 
     private final Map<String, BizApiDTO> endpoints = new ConcurrentHashMap<>();
 
     /** 端点级声明的因果边。 */
     private final List<BizCauseDTO> causes = new ArrayList<>();
+
+    @Override
+    public void setApplicationContext(ApplicationContext applicationContext) {
+        this.applicationContext = applicationContext;
+    }
+
+    @Override
+    public void afterSingletonsInstantiated() {
+        if (applicationContext == null) return;
+        try {
+            RequestMappingHandlerMapping mapping = null;
+            if (applicationContext.containsBean("requestMappingHandlerMapping")) {
+                mapping = applicationContext.getBean("requestMappingHandlerMapping", RequestMappingHandlerMapping.class);
+            }
+            if (mapping == null) {
+                mapping = applicationContext.getBeanProvider(RequestMappingHandlerMapping.class)
+                        .orderedStream().findFirst().orElse(null);
+            }
+            if (mapping != null) {
+                collectFromSpring(mapping);
+            }
+        } catch (Exception ignored) {
+            // 保留反射采集结果；Spring 映射模型不可用时不影响基本能力
+        }
+    }
 
     @PostConstruct
     public void collect() {
@@ -359,6 +400,162 @@ public class ApiContractCollector {
         String p = path.startsWith("/") ? path : "/" + path;
         while (p.length() > 1 && p.endsWith("/")) p = p.substring(0, p.length() - 1);
         return p;
+    }
+
+    /**
+     * 以 Spring 运行时 RequestMappingHandlerMapping 为准重新采集端点（支持组合注解、接口映射、真实泛型）。
+     */
+    public void collectFromSpring(RequestMappingHandlerMapping mapping) {
+        if (mapping == null) return;
+        Map<RequestMappingInfo, HandlerMethod> handlers = mapping.getHandlerMethods();
+        Map<String, BizApiDTO> springEndpoints = new LinkedHashMap<>();
+        for (Map.Entry<RequestMappingInfo, HandlerMethod> entry : handlers.entrySet()) {
+            RequestMappingInfo info = entry.getKey();
+            HandlerMethod hm = entry.getValue();
+            Class<?> beanType = hm.getBeanType();
+            if (beanType == null || !beanType.getName().startsWith("com.zifang")) continue;
+            Method method = hm.getMethod();
+            try {
+            BizApi apiAnn = AnnotatedElementUtils.findMergedAnnotation(method, BizApi.class);
+            BizApi classApiAnn = AnnotatedElementUtils.findMergedAnnotation(beanType, BizApi.class);
+            BizMethod methodAnn = AnnotatedElementUtils.findMergedAnnotation(method, BizMethod.class);
+
+            Set<String> patterns = new LinkedHashSet<>();
+            if (apiAnn != null && !apiAnn.path().isEmpty()) {
+                patterns.add(apiAnn.path());
+            } else {
+                patterns.addAll(info.getPatternValues());
+            }
+            if (patterns.isEmpty()) patterns.add("");
+            List<RequestMethod> requestMethods = new ArrayList<>(info.getMethodsCondition().getMethods());
+            if (requestMethods.isEmpty()) requestMethods.add(RequestMethod.GET);
+
+            String produces = info.getProducesCondition().getProducibleMediaTypes().stream()
+                    .map(MediaType::toString).findFirst()
+                    .orElse(apiAnn != null ? apiAnn.produces() : "application/json");
+
+            ResolvableType returnType = ResolvableType.forMethodParameter(hm.getReturnType());
+            String returnTypeName = typeName(returnType);
+            for (String pattern : patterns) {
+                String fullPath = normalize(pattern);
+                for (RequestMethod rm : requestMethods) {
+                    BizApiDTO dto = new BizApiDTO();
+                    dto.setPath(fullPath);
+                    dto.setHttpMethod(apiAnn != null && !apiAnn.httpMethod().isEmpty()
+                            ? apiAnn.httpMethod() : rm.name());
+                    dto.setDeclaringClass(beanType.getName());
+                    dto.setMethodName(method.getName());
+                    dto.setReturnType(returnTypeName);
+                    dto.setResponseSchema(SchemaBuilder.schemaFor(returnType));
+                    dto.setProduces(produces);
+                    dto.setDeprecated((apiAnn != null && apiAnn.deprecated())
+                            || AnnotatedElementUtils.hasAnnotation(method, Deprecated.class));
+                    if (methodAnn != null) {
+                        dto.setOperationType(methodAnn.operation().name());
+                        dto.setIdempotent(methodAnn.idempotent());
+                    }
+                    String summary = apiAnn != null && !apiAnn.summary().isEmpty() ? apiAnn.summary()
+                            : (methodAnn != null ? methodAnn.name() : method.getName());
+                    dto.setSummary(summary);
+                    String desc = apiAnn != null && !apiAnn.description().isEmpty() ? apiAnn.description()
+                            : (methodAnn != null ? methodAnn.description() : "");
+                    dto.setDescription(desc);
+                    if (apiAnn != null && apiAnn.tags().length > 0) {
+                        dto.setTags(new ArrayList<>(Arrays.asList(apiAnn.tags())));
+                    } else if (classApiAnn != null && classApiAnn.tags().length > 0) {
+                        dto.setTags(new ArrayList<>(Arrays.asList(classApiAnn.tags())));
+                    } else {
+                        dto.setTags(new ArrayList<>());
+                    }
+                    dto.setParams(collectSpringParams(hm, fullPath));
+                    springEndpoints.put(dto.getHttpMethod() + " " + fullPath, dto);
+                }
+            }
+            } catch (Exception ignored) {
+                // 单个端点解析失败时跳过，避免拖垮整份文档
+            }
+        }
+        if (!springEndpoints.isEmpty()) {
+            endpoints.clear();
+            endpoints.putAll(springEndpoints);
+        }
+    }
+
+    private List<BizParamDTO> collectSpringParams(HandlerMethod hm, String fullPath) {
+        List<BizParamDTO> params = new ArrayList<>();
+        for (MethodParameter mp : hm.getMethodParameters()) {
+            java.lang.reflect.Parameter parameter = mp.getParameter();
+            BizParam paramAnn = findParamAnnotation(mp, parameter, BizParam.class);
+            RequestParam requestParam = findParamAnnotation(mp, parameter, RequestParam.class);
+            PathVariable pathVariable = findParamAnnotation(mp, parameter, PathVariable.class);
+            RequestHeader requestHeader = findParamAnnotation(mp, parameter, RequestHeader.class);
+            RequestBody requestBody = findParamAnnotation(mp, parameter, RequestBody.class);
+            RequestPart requestPart = findParamAnnotation(mp, parameter, RequestPart.class);
+            CookieValue cookieValue = findParamAnnotation(mp, parameter, CookieValue.class);
+            ModelAttribute modelAttribute = findParamAnnotation(mp, parameter, ModelAttribute.class);
+            MatrixVariable matrixVariable = findParamAnnotation(mp, parameter, MatrixVariable.class);
+            if (paramAnn == null && requestParam == null && pathVariable == null
+                    && requestHeader == null && requestBody == null && requestPart == null
+                    && cookieValue == null && modelAttribute == null && matrixVariable == null) {
+                continue;
+            }
+            ResolvableType prt = ResolvableType.forMethodParameter(mp);
+            String javaType = typeName(prt);
+            Map<String, Object> schema = SchemaBuilder.schemaFor(prt);
+            SchemaBuilder.applyConstraints(parameter, schema);
+
+            BizParamDTO pd = new BizParamDTO();
+            pd.setFieldName(parameter.getName());
+            pd.setJavaType(javaType);
+            if (paramAnn != null) {
+                pd.setName(paramAnn.name());
+                pd.setType(paramAnn.type().name());
+                pd.setRequired(paramAnn.required() || SchemaBuilder.isRequired(parameter));
+                pd.setDescription(paramAnn.description());
+                pd.setRefModel(paramAnn.refModel());
+                pd.setRefModule(paramAnn.refModule());
+                pd.setDictCode(paramAnn.dictCode());
+                pd.setPosition(inferPosition(paramAnn, parameter, fullPath));
+            } else {
+                pd.setName(springParamName(parameter, requestParam, pathVariable, requestHeader,
+                        requestPart, cookieValue, matrixVariable));
+                pd.setType(inferFieldType(prt.resolve() == null ? Object.class : prt.resolve()));
+                pd.setRequired(springRequired(requestParam, pathVariable, requestHeader, requestBody,
+                        requestPart, cookieValue, matrixVariable) || SchemaBuilder.isRequired(parameter));
+                pd.setDescription("");
+                pd.setRefModel("");
+                pd.setRefModule("");
+                pd.setDictCode("");
+                pd.setPosition(springPosition(parameter, requestParam, pathVariable, requestHeader,
+                        requestBody, requestPart, cookieValue, modelAttribute, matrixVariable, fullPath));
+            }
+            if (pd.getPosition() == null || pd.getPosition().isEmpty()) {
+                pd.setPosition(BizParam.Position.QUERY.name());
+            }
+            String doc = pd.getDescription();
+            if (doc != null && !doc.isEmpty()) schema.put("description", doc);
+            pd.setSchema(schema);
+            params.add(pd);
+        }
+        return params;
+    }
+
+    private <A extends java.lang.annotation.Annotation> A findParamAnnotation(MethodParameter mp,
+                                                                              java.lang.reflect.Parameter parameter,
+                                                                              Class<A> type) {
+        A ann = mp.getParameterAnnotation(type);
+        if (ann != null) return ann;
+        return AnnotatedElementUtils.findMergedAnnotation(parameter, type);
+    }
+
+    private String typeName(ResolvableType rt) {
+        if (rt == null || rt == ResolvableType.NONE) return "java.lang.Object";
+        try {
+            java.lang.reflect.Type type = rt.getType();
+            return type == null ? rt.toString() : type.getTypeName();
+        } catch (Exception e) {
+            return rt.toString();
+        }
     }
 
     public List<BizApiDTO> getAllEndpoints() {
