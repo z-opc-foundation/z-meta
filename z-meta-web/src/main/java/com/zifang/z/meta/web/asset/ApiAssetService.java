@@ -43,6 +43,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
+import com.zifang.util.core.lang.StringUtil;
 
 /**
  * 跨仓 OpenAPI 资产感知与归纳。
@@ -2481,15 +2482,15 @@ public class ApiAssetService {
     }
 
     private static String str(Object o) {
-        return o == null ? "" : String.valueOf(o);
+        return StringUtil.nullToEmpty(StringUtil.toString(o));
     }
 
     private static String trim(String s) {
-        return s == null ? "" : s.trim();
+        return StringUtil.trimToEmpty(s);
     }
 
     private static String nullToEmpty(String s) {
-        return s == null ? "" : s;
+        return StringUtil.nullToEmpty(s);
     }
 
     private static boolean bool(Object o) {
