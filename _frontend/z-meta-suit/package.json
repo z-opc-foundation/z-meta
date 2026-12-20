@@ -5,6 +5,7 @@
   "type": "module",
   "description": "z-meta 独立运行壳（lead 005 §9.1 suit：AppLayout + manifest 路由；z-meta 无鉴权守卫）。不发布 npm",
   "scripts": {
+    "test": "node --test frontend-conventions.test.mjs",
     "dev": "vite",
     "build": "npm run build:component && vite build",
     "build:component": "cd ../z-meta-component && npm install --silent && npm run build"
