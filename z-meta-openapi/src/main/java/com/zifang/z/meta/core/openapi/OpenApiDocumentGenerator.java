@@ -1,6 +1,7 @@
 package com.zifang.z.meta.core.openapi;
 
 import com.zifang.z.meta.core.collector.ApiContractCollector;
+import com.zifang.util.core.lang.StringUtil;
 import com.zifang.z.meta.core.collector.BizApiDTO;
 import com.zifang.z.meta.core.collector.BizCauseDTO;
 import com.zifang.z.meta.core.collector.BizMethodDTO;
@@ -43,7 +44,7 @@ public class OpenApiDocumentGenerator {
         this.apiCollector = apiCollector;
         this.title = title == null || title.trim().isEmpty() ? "API 文档" : title.trim();
         this.version = version == null || version.trim().isEmpty() ? "1.1.0" : version.trim();
-        this.serverUrl = serverUrl == null ? "" : serverUrl.trim();
+        this.serverUrl = StringUtil.trimToEmpty(serverUrl);
     }
 
     /**
