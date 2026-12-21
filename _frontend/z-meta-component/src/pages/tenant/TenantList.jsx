@@ -170,7 +170,7 @@ function TenantList() {
                 searchPlaceholder="按租户编码 / 租户名称过滤"
                 cardExtra={
                     <Button type="primary" icon={<PlusOutlined/>} onClick={handleAdd}>
-                        新增租户
+                        新增
                     </Button>
                 }
                 pagination={{

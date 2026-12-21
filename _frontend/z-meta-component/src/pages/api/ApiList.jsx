@@ -200,7 +200,7 @@ function ApiList() {
                 searchPlaceholder="按接口名称 / 路径 / 方法过滤"
                 cardExtra={
                     <Button type="primary" icon={<PlusOutlined/>} onClick={handleAdd}>
-                        新增接口
+                        新增
                     </Button>
                 }
                 pagination={{

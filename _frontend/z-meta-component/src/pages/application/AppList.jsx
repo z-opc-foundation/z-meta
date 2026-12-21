@@ -181,7 +181,7 @@ function AppList() {
                 searchPlaceholder="按应用编码 / 名称 / 类型过滤"
                 cardExtra={
                     <Button type="primary" icon={<PlusOutlined/>} onClick={handleAdd}>
-                        新增应用
+                        新增
                     </Button>
                 }
                 pagination={{
